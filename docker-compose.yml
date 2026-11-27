@@ -1,7 +1,7 @@
 # =============================================================================
 # Server Infrastructure Stack - Production Docker Compose
 # =============================================================================
-# App-agnostic infra: Traefik, Redis, Uptime Kuma.
+# App-agnostic infra: Traefik, Redis (queues), Redis-cache, Uptime Kuma.
 # RedisInsight and Portainer: docker-compose.admin.yml (admin profile).
 # pgAdmin is staging-only (docker-compose.staging.yml); production uses managed Postgres + desktop clients.
 # Postgres is not included here; production uses managed Postgres. Staging adds it via
@@ -60,6 +60,13 @@ services:
       # Redirect all HTTP traffic to HTTPS
       - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
       - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      # Trust Cloudflare edge IPs so X-Forwarded-For keeps the real client
+      # (otherwise Traefik replaces XFF with the CF edge address).
+      # Ranges: https://www.cloudflare.com/ips/ — update if Cloudflare publishes changes.
+      # After enabling this, ADMIN_IP_ALLOWLIST must use real admin client IPs
+      # (not Cloudflare CIDRs) — Traefik will see the visitor IP, not the edge.
+      - "--entrypoints.web.forwardedHeaders.trustedIPs=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
+      - "--entrypoints.websecure.forwardedHeaders.trustedIPs=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
       # --- Let's Encrypt (ACME) ---
       # TLS-ALPN-01 challenge: Let's Encrypt verifies domain via port 443
       # Requires: domain DNS pointing to this server, ports 80/443 open
@@ -96,19 +103,22 @@ services:
       # BasicAuth middleware - protects admin tools (RedisInsight, Portainer, Uptime Kuma)
       - "traefik.http.middlewares.admin-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
       # IP allowlist middleware - restricts admin tools to trusted public IPs/CIDRs
-      - "traefik.http.middlewares.admin-ipallowlist.ipallowlist.sourcerange=${ADMIN_IP_ALLOWLIST}"
+      # Disabled: rotating home IPs; re-enable with real client CIDRs (not Cloudflare ranges).
+      # - "traefik.http.middlewares.admin-ipallowlist.ipallowlist.sourcerange=${ADMIN_IP_ALLOWLIST}"
       # HTTPS router - dashboard at https://traefik.<DOMAIN>
       - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
       - "traefik.http.routers.traefik-dashboard.service=api@internal"
-      - "traefik.http.routers.traefik-dashboard.middlewares=admin-ipallowlist,admin-auth"
+      # - "traefik.http.routers.traefik-dashboard.middlewares=admin-ipallowlist,admin-auth"
+      - "traefik.http.routers.traefik-dashboard.middlewares=admin-auth"
       - "traefik.http.routers.traefik-dashboard.priority=100"
 
   # ---------------------------------------------------------------------------
-  # REDIS - In-Memory Cache & Queue Backend
+  # REDIS - BullMQ / job queues (noeviction)
   # ---------------------------------------------------------------------------
-  # Used by apps for: session storage, caching, job queues (Bull/BullMQ)
-  # Data persists in Redis volume for durability across restarts.
+  # Queues and workers only. Do not point app cache clients here long-term —
+  # use redis-cache (allkeys-lru) so cache pressure cannot block enqueues.
+  # AOF + volume keep job data across restarts. Policy must stay noeviction.
   # mem_limit must stay above REDIS_MAXMEMORY (AOF/overhead); prod .env uses 2g.
   # ---------------------------------------------------------------------------
   redis:
@@ -120,7 +130,7 @@ services:
     mem_reservation: 1g
     security_opt:
       - no-new-privileges:true
-    # Ports exposed only in docker-compose.local.yml (localhost dev access)
+    # Ports exposed only in docker-compose.local.yml (localhost 6379)
     command: >
       redis-server
       --appendonly yes
@@ -136,6 +146,46 @@ services:
       - backend-network
     healthcheck:
       # Consider Redis healthy when it responds (PONG) or requires auth (NOAUTH).
+      test:
+        [
+          "CMD-SHELL",
+          "redis-cli -h 127.0.0.1 -p 6379 ping | grep -Eq 'PONG|NOAUTH'",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # REDIS-CACHE - App caches / ephemeral keys (allkeys-lru)
+  # ---------------------------------------------------------------------------
+  # Ephemeral by design: no AOF/RDB volume. Losing cache on restart is OK.
+  # Never point BullMQ / workers at this instance.
+  # Same ACL file as queue Redis (reuse app users + redis_admin).
+  # mem_limit must stay above REDIS_CACHE_MAXMEMORY; prod typically 512mb maxmemory.
+  # ---------------------------------------------------------------------------
+  redis-cache:
+    image: redis:7.4.8-alpine3.21
+    container_name: redis-cache
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 1g
+    mem_reservation: 256m
+    security_opt:
+      - no-new-privileges:true
+    # Ports exposed only in docker-compose.local.yml (localhost 6380)
+    command: >
+      redis-server
+      --aclfile /usr/local/etc/redis/.users.acl
+      --maxmemory ${REDIS_CACHE_MAXMEMORY:-256mb}
+      --maxmemory-policy ${REDIS_CACHE_MAXMEMORY_POLICY:-allkeys-lru}
+      --rename-command FLUSHDB ""
+      --rename-command FLUSHALL ""
+    volumes:
+      - ./redis/.users.acl:/usr/local/etc/redis/.users.acl:ro
+    networks:
+      - backend-network
+    healthcheck:
       test:
         [
           "CMD-SHELL",
@@ -173,7 +223,8 @@ services:
       - "traefik.http.routers.uptime-kuma.rule=Host(`uptime${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.uptime-kuma.entrypoints=websecure"
       - "traefik.http.routers.uptime-kuma.service=uptime-kuma"
-      - "traefik.http.routers.uptime-kuma.middlewares=admin-ipallowlist,admin-auth"
+      # - "traefik.http.routers.uptime-kuma.middlewares=admin-ipallowlist,admin-auth"
+      - "traefik.http.routers.uptime-kuma.middlewares=admin-auth"
       # Uptime Kuma listens on 3001 inside container
       - "traefik.http.services.uptime-kuma.loadbalancer.server.port=3001"
 
@@ -181,7 +232,7 @@ services:
 # NETWORKS
 # =============================================================================
 # traefik-network: Reverse-proxy/public network for Traefik and routable apps/UIs.
-# backend-network: Internal network for Redis and apps/admin tools that need data access.
+# backend-network: Internal network for Redis/redis-cache and apps/admin tools that need data access.
 # =============================================================================
 networks:
   traefik-network:

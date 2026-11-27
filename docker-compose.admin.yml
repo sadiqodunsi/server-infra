@@ -29,12 +29,15 @@ services:
     depends_on:
       redis:
         condition: service_started
+      redis-cache:
+        condition: service_started
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.redisinsight.rule=Host(`redis${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.redisinsight.entrypoints=websecure"
       - "traefik.http.routers.redisinsight.service=redisinsight"
-      - "traefik.http.routers.redisinsight.middlewares=admin-ipallowlist,admin-auth"
+      # - "traefik.http.routers.redisinsight.middlewares=admin-ipallowlist,admin-auth"
+      - "traefik.http.routers.redisinsight.middlewares=admin-auth"
       - "traefik.http.services.redisinsight.loadbalancer.server.port=5540"
 
   portainer:
@@ -58,5 +61,6 @@ services:
       - "traefik.http.routers.portainer.rule=Host(`docker${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.portainer.entrypoints=websecure"
       - "traefik.http.routers.portainer.service=portainer"
-      - "traefik.http.routers.portainer.middlewares=admin-ipallowlist,admin-auth"
+      # - "traefik.http.routers.portainer.middlewares=admin-ipallowlist,admin-auth"
+      - "traefik.http.routers.portainer.middlewares=admin-auth"
       - "traefik.http.services.portainer.loadbalancer.server.port=9000"

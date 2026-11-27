@@ -22,13 +22,19 @@ services:
       APP_DB_USER: ${APP_DB_USER}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD}
       APP_DB_NAME: ${APP_DB_NAME}
+      # Queues / BullMQ — always point at redis (noeviction). Never use redis-cache here.
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      # Required: use a named Redis ACL user for this app.
+      # Required: use a named Redis ACL user for this app (same user works on redis-cache).
       REDIS_USERNAME: ${REDIS_USERNAME}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       # Keep all app keys under a unique prefix. For BullMQ, use the same prefix in your queue config.
       REDIS_PREFIX: ${REDIS_PREFIX:-example-app}
+      # App cache / ephemeral keys — opt-in; point cache clients at redis-cache (allkeys-lru).
+      REDIS_CACHE_HOST: redis-cache
+      REDIS_CACHE_PORT: 6379
+      REDIS_CACHE_USERNAME: ${REDIS_USERNAME}
+      REDIS_CACHE_PASSWORD: ${REDIS_PASSWORD}
     networks:
       - traefik-network
       - backend-network

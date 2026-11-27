@@ -17,11 +17,16 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
-  # Prod baseline uses 3g/1g for shared Viscorner+Amplixa; keep staging lighter.
-  # Pair with REDIS_MAXMEMORY≤768mb in staging .env (must stay below mem_limit).
+  # Prod baseline uses 3g/1g for queue Redis; keep staging lighter.
+  # Pair with REDIS_MAXMEMORY≤768mb and REDIS_CACHE_MAXMEMORY≤256mb in staging .env
+  # (each must stay below its service mem_limit).
   redis:
     mem_limit: 1g
     mem_reservation: 256m
+
+  redis-cache:
+    mem_limit: 384m
+    mem_reservation: 128m
 
   # PostGIS 16-3.7 + pgvector. Image is built in CI and published to GHCR (see build-postgres.yml).
   postgres:
@@ -90,7 +95,8 @@ services:
       - "traefik.http.routers.pgadmin.rule=Host(`pgadmin${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.pgadmin.entrypoints=websecure"
       - "traefik.http.routers.pgadmin.service=pgadmin"
-      - "traefik.http.routers.pgadmin.middlewares=admin-ipallowlist,admin-auth"
+      # - "traefik.http.routers.pgadmin.middlewares=admin-ipallowlist,admin-auth"
+      - "traefik.http.routers.pgadmin.middlewares=admin-auth"
       - "traefik.http.services.pgadmin.loadbalancer.server.port=80"
 
 volumes:

@@ -55,4 +55,4 @@ $Filtered += $NewLine
 
 Write-Host "Updated redis ACL user: $Username"
 Write-Host "Prefix: ${Prefix}:*"
-Write-Host "Restart Redis to apply: docker compose up -d redis"
+Write-Host "Restart Redis to apply: docker compose up -d redis redis-cache"

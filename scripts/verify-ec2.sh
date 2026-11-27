@@ -172,6 +172,8 @@ if docker compose config --services 2>/dev/null | grep -qx pgadmin; then
 fi
 check_required_env "REDIS_MAXMEMORY"
 check_required_env "REDIS_MAXMEMORY_POLICY"
+check_required_env "REDIS_CACHE_MAXMEMORY"
+check_required_env "REDIS_CACHE_MAXMEMORY_POLICY"
 
 DOMAIN_FROM_ENV="$(get_env_value "DOMAIN" || true)"
 INFRA_SUFFIX_FROM_ENV="$(get_env_value "INFRA_HOST_SUFFIX" || true)"
@@ -195,19 +197,21 @@ fi
 
 section "Redis ACL mount readability"
 
-if [ -n "$(docker compose ps -q redis 2>/dev/null || true)" ]; then
-  if docker compose exec -T redis sh -lc 'test -r /usr/local/etc/redis/.users.acl' >/dev/null 2>&1; then
-    pass "Redis container can read mounted ACL file"
+for redis_svc in redis redis-cache; do
+  if [ -n "$(docker compose ps -q "$redis_svc" 2>/dev/null || true)" ]; then
+    if docker compose exec -T "$redis_svc" sh -lc 'test -r /usr/local/etc/redis/.users.acl' >/dev/null 2>&1; then
+      pass "$redis_svc container can read mounted ACL file"
+    else
+      fail "$redis_svc container cannot read mounted ACL file (/usr/local/etc/redis/.users.acl)"
+    fi
   else
-    fail "Redis container cannot read mounted ACL file (/usr/local/etc/redis/.users.acl)"
+    if docker compose run --rm --no-deps --entrypoint sh "$redis_svc" -lc 'test -r /usr/local/etc/redis/.users.acl' >/dev/null 2>&1; then
+      pass "$redis_svc service can read mounted ACL file (startup precheck)"
+    else
+      fail "$redis_svc service cannot read mounted ACL file; fix host file perms/ACLs for redis/.users.acl"
+    fi
   fi
-else
-  if docker compose run --rm --no-deps --entrypoint sh redis -lc 'test -r /usr/local/etc/redis/.users.acl' >/dev/null 2>&1; then
-    pass "Redis service can read mounted ACL file (startup precheck)"
-  else
-    fail "Redis service cannot read mounted ACL file; fix host file perms/ACLs for redis/.users.acl"
-  fi
-fi
+done
 
 section "Container status"
 
@@ -217,7 +221,7 @@ else
   warn "docker compose project not running yet (this is okay pre-deploy)"
 fi
 
-REQUIRED_SERVICES="traefik redis uptime-kuma"
+REQUIRED_SERVICES="traefik redis redis-cache uptime-kuma"
 OPTIONAL_SERVICES="postgres pgadmin redisinsight portainer"
 for svc in $REQUIRED_SERVICES $OPTIONAL_SERVICES; do
   cid="$(docker compose ps -q "$svc" 2>/dev/null || true)"
@@ -263,15 +267,17 @@ else
   warn "Skipping Postgres query check (container not running)"
 fi
 
-if docker compose ps -q redis >/dev/null 2>&1 && [ -n "$(docker compose ps -q redis 2>/dev/null)" ]; then
-  if docker compose exec -T redis redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -Eq "PONG|NOAUTH"; then
-    pass "Redis responds to ping"
+for redis_svc in redis redis-cache; do
+  if docker compose ps -q "$redis_svc" >/dev/null 2>&1 && [ -n "$(docker compose ps -q "$redis_svc" 2>/dev/null)" ]; then
+    if docker compose exec -T "$redis_svc" redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -Eq "PONG|NOAUTH"; then
+      pass "$redis_svc responds to ping"
+    else
+      warn "$redis_svc ping check failed"
+    fi
   else
-    warn "Redis ping check failed"
+    warn "Skipping $redis_svc ping check (container not running)"
   fi
-else
-  warn "Skipping Redis ping check (container not running)"
-fi
+done
 
 section "Endpoint checks (optional)"
 

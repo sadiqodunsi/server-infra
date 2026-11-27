@@ -54,4 +54,4 @@ mv "$TMP_FILE" "$ACL_FILE"
 
 echo "Updated redis ACL user: $USERNAME"
 echo "Prefix: $PREFIX:*"
-echo "Restart Redis to apply: docker compose up -d redis"
+echo "Restart Redis to apply: docker compose up -d redis redis-cache"

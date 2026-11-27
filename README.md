@@ -5,7 +5,7 @@ Reusable Docker infrastructure for multiple apps on one EC2 instance.
 Services in this stack:
 
 - Traefik (reverse proxy + TLS)
-- Redis (shared cache/queue backend with ACL users)
+- Redis (queues / BullMQ, `noeviction`) and Redis-cache (app caches, `allkeys-lru`) with shared ACL users
 - Postgres (PostGIS + pgvector) (self-hosted on staging only; production uses managed Postgres)
 - pgAdmin (staging only), Uptime Kuma (admin/ops tools)
 - RedisInsight, Portainer (`docker-compose.admin.yml`, `admin` profile — all environments)
@@ -41,13 +41,13 @@ CI and Postgres image publish via GitHub Actions — see [DEPLOYMENT.md](DEPLOYM
 ### Networks
 
 - `traefik-network`: ingress/reverse-proxy traffic
-- `backend-network`: internal service traffic (apps -> Postgres/Redis)
+- `backend-network`: internal service traffic (apps -> Postgres/Redis/redis-cache)
 
 ### Compose files
 
 | File                         | Purpose                                                                |
 | ---------------------------- | ---------------------------------------------------------------------- |
-| `docker-compose.yml`         | Production baseline: Traefik, Redis, Uptime Kuma (no Postgres, no pgAdmin) |
+| `docker-compose.yml`         | Production baseline: Traefik, Redis, Redis-cache, Uptime Kuma (no Postgres, no pgAdmin) |
 | `docker-compose.staging.yml` | Staging: Postgres (PostGIS + pgvector) + pgAdmin (merge with baseline) |
 | `docker-compose.admin.yml`   | RedisInsight + Portainer with `admin` profile (maintenance, all envs)    |
 | `docker-compose.local.yml`   | Local: HTTP Traefik routers + loopback Postgres/Redis ports              |
@@ -55,14 +55,14 @@ CI and Postgres image publish via GitHub Actions — see [DEPLOYMENT.md](DEPLOYM
 ### Exposure model
 
 - Production (`docker compose up -d` with `COMPOSE_FILE` including `docker-compose.admin.yml`):
-  - `redis` is internal only (no host-port publish)
+  - `redis` and `redis-cache` are internal only (no host-port publish)
   - Postgres is managed off-host; apps connect via `DATABASE_URL` / host env
   - RedisInsight and Portainer require `--profile admin` (not started by default)
 - Staging (also merge `docker-compose.staging.yml`):
-  - `postgres` and `redis` are internal only (no host-port publish)
+  - `postgres`, `redis`, and `redis-cache` are internal only (no host-port publish)
   - pgAdmin is always on; RedisInsight/Portainer need `--profile admin`
 - Local (also merge `docker-compose.local.yml`):
-  - Postgres/Redis bind to `127.0.0.1` only
+  - Postgres / queue Redis (`6379`) / cache Redis (`6380`) bind to `127.0.0.1` only
   - local HTTP routers are enabled for testing
   - RedisInsight/Portainer need `--profile admin` (same as prod/staging)
 
@@ -106,7 +106,7 @@ Same as production, but `COMPOSE_FILE` / `-f` list also includes `docker-compose
 | **Stop maintenance** | `docker compose stop redisinsight portainer` | same |
 | **End Portainer exposure** | set `PORTAINER_EXPOSE=false`, then `docker compose up -d traefik` | same |
 
-Staging always-on services: `traefik`, `redis`, `postgres`, `pgadmin`, `uptime-kuma`.
+Staging always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`.
 
 #### Local
 
@@ -117,7 +117,7 @@ Staging always-on services: `traefik`, `redis`, `postgres`, `pgadmin`, `uptime-k
 | **Stop maintenance** | `docker compose stop redisinsight portainer` | same |
 | **End Portainer exposure** | set `PORTAINER_EXPOSE=false`, then `docker compose up -d traefik` | same |
 
-Local always-on services: `traefik`, `redis`, `postgres`, `pgadmin`, `uptime-kuma`. Add `--profile admin` for `redisinsight` and `portainer`.
+Local always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`. Add `--profile admin` for `redisinsight` and `portainer`.
 
 For Portainer on staging/production, set `PORTAINER_EXPOSE=true` in `.env` before starting it, so Traefik publishes the route. RedisInsight is always routed when its container is running.
 
@@ -139,10 +139,10 @@ Create matching **proxied** DNS A/AAAA records in the `example.com` zone for eac
 
 - Traefik BasicAuth for admin routes (`traefik/auth/.htpasswd`)
 - IP allowlist middleware (`ADMIN_IP_ALLOWLIST`)
-- Redis ACL (`redis/.users.acl`) with:
+- Redis ACL (`redis/.users.acl`) mounted on both `redis` and `redis-cache` with:
   - `default` disabled
   - one infra user (`redis_admin`)
-  - one named user per app + key prefix scope
+  - one named user per app + key prefix scope (reuse same creds on both instances)
 
 ### Runtime hardening already configured
 
@@ -153,7 +153,7 @@ Create matching **proxied** DNS A/AAAA records in the `example.com` zone for eac
   - `read_only: true`
   - `tmpfs: /tmp`
   - `--ping=true` + Docker healthcheck
-- Healthchecks on Traefik and Redis (Postgres when staging overlay is used)
+- Healthchecks on Traefik, Redis, and Redis-cache (Postgres when staging overlay is used)
 - Docker log rotation and memory limits
 
 ---
@@ -276,6 +276,8 @@ PGADMIN_PASSWORD=CHANGE_ME_STRONG
 
 REDIS_MAXMEMORY=768mb
 REDIS_MAXMEMORY_POLICY=noeviction
+REDIS_CACHE_MAXMEMORY=256mb
+REDIS_CACHE_MAXMEMORY_POLICY=allkeys-lru
 ```
 
 ### Step 4: Configure local hosts (Windows helper)
@@ -302,7 +304,7 @@ docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-com
 docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml --profile admin up -d redisinsight portainer traefik
 ```
 
-Expected always-on services: `traefik`, `redis`, `postgres`, `pgadmin`, `uptime-kuma`. With `--profile admin`: also `redisinsight`, `portainer`.
+Expected always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`. With `--profile admin`: also `redisinsight`, `portainer`.
 
 ### Step 6: Access local URLs
 
@@ -389,7 +391,7 @@ Set `COMPOSE_FILE=docker-compose.yml:docker-compose.admin.yml` in `.env` to shor
 
 ### Step 4: Validate
 
-- Traefik and Redis are `healthy`
+- Traefik, Redis, and Redis-cache are `healthy`
 - apps reach managed Postgres using provider connection settings
 - admin routes require BasicAuth
 - `ADMIN_IP_ALLOWLIST` blocks non-allowed IPs
@@ -400,7 +402,8 @@ See [Compose command reference](#compose-command-reference). Summary:
 
 1. Set `PORTAINER_EXPOSE=true` in `.env` when you need Portainer (not required for RedisInsight).
 2. `docker compose --profile admin up -d portainer redisinsight traefik` (with `COMPOSE_FILE` set).
-3. When done: `docker compose stop portainer redisinsight`, set `PORTAINER_EXPOSE=false`, `docker compose up -d traefik`.
+3. In RedisInsight, add two databases manually: host `redis` (queues) and host `redis-cache` (cache), both port `6379`, user `redis_admin`.
+4. When done: `docker compose stop portainer redisinsight`, set `PORTAINER_EXPOSE=false`, `docker compose up -d traefik`.
 
 Reset Portainer admin password if needed:
 
@@ -533,25 +536,34 @@ Staging Postgres is built on every PR (compile only) and published to GHCR on pu
 
 ## 8) Redis ACL Operations
 
+Two instances share `redis/.users.acl`:
+
+| Service | Role | Policy | App env |
+| ------- | ---- | ------ | ------- |
+| `redis` | BullMQ / queues | `noeviction` + AOF | `REDIS_*` |
+| `redis-cache` | App caches | `allkeys-lru`, ephemeral | `REDIS_CACHE_*` |
+
+Do not point BullMQ at `redis-cache`. Migrate cache clients first; only then lower queue `REDIS_MAXMEMORY` if desired. Never flip queue Redis to LRU. See [redis/README.md](redis/README.md).
+
 ### Create/update app user
 
 Linux/macOS:
 
 ```bash
 ./scripts/manage-redis-acl.sh app_one STRONG_PASSWORD app_one
-docker compose up -d redis
+docker compose up -d redis redis-cache
 ```
 
 Windows:
 
 ```powershell
 .\scripts\manage-redis-acl.ps1 -Username app_one -Password STRONG_PASSWORD -Prefix app_one
-docker compose up -d redis
+docker compose up -d redis redis-cache
 ```
 
 Guidelines:
 
-- one Redis user per app
+- one Redis user per app (same creds work on both instances)
 - use app-specific key prefix
 - do not use `redis_admin` for app runtime traffic
 
@@ -652,7 +664,7 @@ gunzip -c backups/postgres/<timestamp>/app_one.sql.gz | docker compose -f docker
 - never commit `.env`, `redis/.users.acl`, `traefik/auth/.htpasswd`
 - use strong, unique passwords
 - keep `ADMIN_IP_ALLOWLIST` narrow
-- do not expose Postgres/Redis ports in production
+- do not expose Postgres / Redis / Redis-cache ports in production
 - run Portainer only during maintenance (`--profile admin`)
 
 ### Caveats
@@ -712,6 +724,7 @@ docker compose logs -f traefik
 
 ```bash
 docker compose logs --tail=200 redis
+docker compose logs --tail=200 redis-cache
 docker compose logs --tail=200 postgres
 docker compose ps
 ```
@@ -747,8 +760,9 @@ Regenerate `.htpasswd`:
 Each app should:
 
 - attach to `traefik-network` for HTTP routing
-- attach to `backend-network` only if it needs Redis/Postgres
+- attach to `backend-network` only if it needs Redis / Redis-cache / Postgres
 - use app-specific Postgres DB/user and Redis ACL user + prefix when using backend
+- point BullMQ at `REDIS_HOST=redis`; point cache clients at `REDIS_CACHE_HOST=redis-cache` (opt-in until migrated)
 - define app Traefik labels (Host rule, entrypoints, explicit router->service mapping, service port; TLS defaults come from Traefik `websecure` entrypoint)
 - set `traefik.docker.network=traefik-network` on app labels as an explicit safety guard (especially for multi-network containers)
 
@@ -777,7 +791,7 @@ networks:
     external: true
 ```
 
-**Redis user** (from infra root; then `docker compose up -d redis`):
+**Redis user** (from infra root; then `docker compose up -d redis redis-cache`):
 
 ```bash
 # Linux/macOS

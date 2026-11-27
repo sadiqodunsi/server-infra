@@ -20,15 +20,15 @@ Staging and production are **separate EC2 instances** (different IPs, different 
 
 **Always-on services**
 
-- **Staging:** `traefik`, `redis`, `postgres`, `pgadmin`, `uptime-kuma`
-- **Production:** `traefik`, `redis`, `uptime-kuma` (no `postgres`, no `pgadmin`)
+- **Staging:** `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`
+- **Production:** `traefik`, `redis`, `redis-cache`, `uptime-kuma` (no `postgres`, no `pgadmin`)
 
 **Maintenance profile (`--profile admin`):** `redisinsight`, `portainer` — all environments; not started by default.
 
 **Networks (created by this stack, shared with apps):**
 
 - `traefik-network` — ingress / reverse proxy
-- `backend-network` — Redis, Postgres (staging), app containers
+- `backend-network` — Redis, Redis-cache, Postgres (staging), app containers
 
 Apps (e.g. viscorner-backend) attach to these external networks. Infra deploy uses `docker compose up -d` only — never `docker compose down` on shared hosts.
 
@@ -133,7 +133,8 @@ Never commit this file. Per host:
 | `COMPOSE_FILE` | `docker-compose.yml:docker-compose.staging.yml:docker-compose.admin.yml` | `docker-compose.yml:docker-compose.admin.yml` |
 | `DOMAIN`, `INFRA_HOST_SUFFIX`, `ACME_EMAIL`, `ADMIN_IP_ALLOWLIST` | Yes | Yes |
 | `POSTGRES_IMAGE`, `POSTGRES_*`, `PGADMIN_*` | Yes | No (managed Postgres for apps) |
-| `REDIS_MAXMEMORY`, `REDIS_MAXMEMORY_POLICY` | Yes | Yes |
+| `REDIS_MAXMEMORY`, `REDIS_MAXMEMORY_POLICY` | Yes (≤768mb queues) | Yes (typically 2g queues) |
+| `REDIS_CACHE_MAXMEMORY`, `REDIS_CACHE_MAXMEMORY_POLICY` | Yes (≤256mb) | Yes (typically 512mb, `allkeys-lru`) |
 | `PORTAINER_EXPOSE` | As needed | `false` unless maintenance |
 
 See `.env.example` for the full list.
@@ -247,7 +248,8 @@ docker compose up -d --force-recreate traefik
 
 **Docker volumes (persist across container recreates):**
 
-- `postgres-data`, `redis-data`, `traefik-letsencrypt`, `traefik-logs`, `pgadmin-data`, `uptime-kuma-data`, etc.
+- `postgres-data`, `redis-data` (queue Redis only), `traefik-letsencrypt`, `traefik-logs`, `pgadmin-data`, `uptime-kuma-data`, etc.
+- `redis-cache` has **no** durable volume (ephemeral cache; loss on restart is OK).
 
 Back up volumes / use `pg-backup.sh` on staging for Postgres.
 

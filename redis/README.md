@@ -2,6 +2,19 @@
 
 This folder contains Redis ACL files for optional per-app Redis credentials.
 
+## Two Redis instances
+
+| Service | Role | Policy | Persistence |
+| ------- | ---- | ------ | ----------- |
+| `redis` | BullMQ / job queues | `noeviction` | AOF + `redis-data` volume |
+| `redis-cache` | App caches / ephemeral keys | `allkeys-lru` | None (ephemeral by design) |
+
+Both mount the same `redis/.users.acl` and share `backend-network`. Reuse the same app username/password on both.
+
+**Do not point BullMQ or workers at `redis-cache`.** Queue clients stay on `REDIS_*` → `redis`. Cache clients use `REDIS_CACHE_*` → `redis-cache`.
+
+Rollout: deploy infra with both instances → migrate app cache clients → optionally lower queue `REDIS_MAXMEMORY`. Never flip queue Redis to LRU.
+
 ## Files
 
 - `.users.acl` - local ACL file used by Redis
@@ -11,7 +24,7 @@ This folder contains Redis ACL files for optional per-app Redis credentials.
 
 ## Default behavior
 
-Redis runs with the `default` user disabled.
+Both Redis instances run with the `default` user disabled.
 
 All Redis users are defined directly in `redis/.users.acl`.
 
@@ -19,8 +32,8 @@ In an ACL line like `user redis_admin on >my-password ...`, the password is the 
 
 Use:
 
-- `redis_admin` for RedisInsight and infra access
-- named ACL users in `redis/.users.acl` for apps
+- `redis_admin` for RedisInsight and infra access (add a second RedisInsight DB for `redis-cache`)
+- named ACL users in `redis/.users.acl` for apps (same user works on both instances)
 
 Expected top entries in `redis/.users.acl`:
 
@@ -35,8 +48,8 @@ Keep each app under its own Redis key prefix.
 
 Examples:
 
-- cache keys: `app_one:cache:user:123`
-- BullMQ keys with prefix `app_one`: `app_one:queue:emails:*`
+- cache keys (on `redis-cache`): `app_one:cache:user:123`
+- BullMQ keys with prefix `app_one` (on `redis`): `app_one:queue:emails:*`
 
 ## ACL pattern examples
 
@@ -70,10 +83,10 @@ If `Prefix` is omitted, the username is used.
 
 ## Apply ACL changes
 
-After updating `redis/.users.acl`, restart Redis:
+After updating `redis/.users.acl`, restart both Redis instances:
 
 ```bash
-docker compose up -d redis
+docker compose up -d redis redis-cache
 ```
 
 ## Secure `.users.acl`
@@ -88,25 +101,32 @@ docker compose up -d redis
 ## App env example
 
 ```bash
+# Queues / BullMQ → redis (noeviction)
 REDIS_HOST=redis
 REDIS_PORT=6379
 REDIS_USERNAME=app_one
 REDIS_PASSWORD=STRONG_PASSWORD
 REDIS_PREFIX=app_one
+
+# Cache → redis-cache (allkeys-lru); reuse same ACL user
+REDIS_CACHE_HOST=redis-cache
+REDIS_CACHE_PORT=6379
+REDIS_CACHE_USERNAME=app_one
+REDIS_CACHE_PASSWORD=STRONG_PASSWORD
 ```
 
-For BullMQ, set the queue prefix to match `REDIS_PREFIX`.
+For BullMQ, set the queue prefix to match `REDIS_PREFIX`. Never set BullMQ `connection.host` to `redis-cache`.
 
-## ioredis example
+## ioredis example (cache)
 
 ```ts
 import Redis from "ioredis";
 
-const redis = new Redis({
-  host: process.env.REDIS_HOST ?? "redis",
-  port: Number(process.env.REDIS_PORT ?? 6379),
-  username: process.env.REDIS_USERNAME ?? "app_one",
-  password: process.env.REDIS_PASSWORD,
+const cache = new Redis({
+  host: process.env.REDIS_CACHE_HOST ?? "redis-cache",
+  port: Number(process.env.REDIS_CACHE_PORT ?? 6379),
+  username: process.env.REDIS_CACHE_USERNAME ?? process.env.REDIS_USERNAME ?? "app_one",
+  password: process.env.REDIS_CACHE_PASSWORD ?? process.env.REDIS_PASSWORD,
   keyPrefix: `${process.env.REDIS_PREFIX ?? "app_one"}:`,
 });
 ```
@@ -114,7 +134,7 @@ const redis = new Redis({
 Example cache key:
 
 ```ts
-await redis.set("cache:user:123", JSON.stringify(user), "EX", 300);
+await cache.set("cache:user:123", JSON.stringify(user), "EX", 300);
 ```
 
 With `REDIS_PREFIX=app_one`, Redis stores that as:
@@ -123,7 +143,7 @@ With `REDIS_PREFIX=app_one`, Redis stores that as:
 app_one:cache:user:123
 ```
 
-## BullMQ example
+## BullMQ example (queues)
 
 ```ts
 import { Queue, Worker } from "bullmq";
@@ -155,4 +175,13 @@ export const emailWorker = new Worker(
 );
 ```
 
-With `REDIS_PREFIX=app_one`, BullMQ keys stay under the `app_one:*` ACL pattern.
+With `REDIS_PREFIX=app_one`, BullMQ keys stay under the `app_one:*` ACL pattern on queue Redis.
+
+## RedisInsight
+
+When the admin profile is running, open RedisInsight and add two databases (manual; not auto-wired):
+
+1. Queue Redis: host `redis`, port `6379`, username `redis_admin`
+2. Cache Redis: host `redis-cache`, port `6379`, username `redis_admin`
+
+Local host ports (with `docker-compose.local.yml`): queue `127.0.0.1:6379`, cache `127.0.0.1:6380`.
