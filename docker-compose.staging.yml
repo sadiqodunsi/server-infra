@@ -17,7 +17,13 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
-  # PostGIS 16 + pgvector. Image is built in CI and published to GHCR (see build-postgres.yml).
+  # Prod baseline uses 3g/1g for shared Viscorner+Amplixa; keep staging lighter.
+  # Pair with REDIS_MAXMEMORY≤768mb in staging .env (must stay below mem_limit).
+  redis:
+    mem_limit: 1g
+    mem_reservation: 256m
+
+  # PostGIS 16-3.7 + pgvector. Image is built in CI and published to GHCR (see build-postgres.yml).
   postgres:
     image: ${POSTGRES_IMAGE:?Set POSTGRES_IMAGE in .env — see .env.example}
     container_name: postgres

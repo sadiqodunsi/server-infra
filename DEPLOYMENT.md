@@ -48,7 +48,7 @@ Nothing in Actions updates a running server. After merge, you still deploy manua
 
 ### Why PRs do not push the image
 
-A PR is unmerged work. Pushing from a PR would overwrite `ghcr.io/.../postgres:16-3.5-pgvector` with code that might never land. PRs only prove the Dockerfile builds; publish happens on push to `main` / `stage`.
+A PR is unmerged work. Pushing from a PR would overwrite `ghcr.io/.../postgres:16-3.7-pgvector` with code that might never land. PRs only prove the Dockerfile builds; publish happens on push to `main` / `stage`.
 
 `GITHUB_TOKEN` is automatic in Actions (do not add it as a secret). The build job needs `packages: write` to push to GHCR.
 
@@ -62,15 +62,15 @@ Optional repo setting: **Settings → Actions → General → Workflow permissio
 
 ## Staging Postgres image (GHCR)
 
-PostGIS + pgvector are not in a single public Hub image. CI builds `postgres/Dockerfile` and publishes:
+PostGIS + pgvector are not in a single first-party Hub image. CI builds `postgres/Dockerfile` (`postgis/postgis:16-3.7` + `postgresql-16-pgvector`) and publishes:
 
-- `ghcr.io/<owner>/server-infra/postgres:16-3.5-pgvector` — moving tag (what you normally use)
+- `ghcr.io/<owner>/server-infra/postgres:16-3.7-pgvector` — moving tag (what you normally use)
 - `ghcr.io/<owner>/server-infra/postgres:sha-<git-sha>` — frozen per commit
 
 Set in **local** and **staging server** `.env`:
 
 ```bash
-POSTGRES_IMAGE=ghcr.io/sadiqodunsi/server-infra/postgres:16-3.5-pgvector
+POSTGRES_IMAGE=ghcr.io/sadiqodunsi/server-infra/postgres:16-3.7-pgvector
 ```
 
 Production does not use this (managed Postgres).
@@ -80,6 +80,25 @@ Production does not use this (managed Postgres).
 **Public repo → public GHCR package** by default; no `docker login` needed on the host. If the package is private, run `docker login ghcr.io` on the server before `docker compose pull`.
 
 **Rollback / pin a build:** change `POSTGRES_IMAGE` to `sha-<commit>` or `@sha256:...`, then `docker compose pull` and `up -d`.
+
+### OS rebase cutover (bullseye → trixie)
+
+`16-3.7-pgvector` is Debian **trixie**; older `16-3.5-pgvector` was **bullseye**. Changing glibc while keeping the same `postgres-data` volume can corrupt text indexes. Do **not** only change `POSTGRES_IMAGE` and recreate the container.
+
+On the staging (or local) host, after CI has published the new tag:
+
+```bash
+# 1. Point .env at the new image
+#    POSTGRES_IMAGE=ghcr.io/<owner>/server-infra/postgres:16-3.7-pgvector
+
+# 2. Preview (compose service postgres, volume postgres-data)
+./scripts/pg-os-cutover.sh
+
+# 3. Execute dump → wipe volume → restore (or --wipe-only if data is disposable)
+CONFIRM=yes ./scripts/pg-os-cutover.sh --run
+```
+
+This is an **ops step you run**; compose/CI will not dump or wipe for you. Keep the dump under `backups/postgres/os-cutover-*` until apps look healthy.
 
 ---
 

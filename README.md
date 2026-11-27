@@ -167,6 +167,7 @@ Create matching **proxied** DNS A/AAAA records in the `example.com` zone for eac
 | `scripts/add-hosts.ps1`                                        | Add hosts entries from `.env` `DOMAIN` (Windows local only) | Yes      | No           |
 | `scripts/manage-redis-acl.ps1` / `scripts/manage-redis-acl.sh` | Add/update per-app Redis ACL users                          | Optional | Recommended  |
 | `scripts/pg-backup.sh`                                         | Postgres backup; optional S3 upload (staging Docker DB)     | Optional | Staging only |
+| `scripts/pg-os-cutover.sh`                                     | One-time dump/wipe/restore when Postgres image OS changes   | Optional | Staging only |
 | `scripts/setup-traefik-logrotate.sh`                           | Install host logrotate for Traefik `access.log` volume file | No       | Recommended  |
 
 Important:
@@ -265,7 +266,7 @@ PORTAINER_EXPOSE=false
 ACME_EMAIL=admin@example.com
 ADMIN_IP_ALLOWLIST=127.0.0.1/32
 
-POSTGRES_IMAGE=ghcr.io/sadiqodunsi/server-infra/postgres:16-3.5-pgvector
+POSTGRES_IMAGE=ghcr.io/sadiqodunsi/server-infra/postgres:16-3.7-pgvector
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=CHANGE_ME_STRONG
 POSTGRES_DB=postgres
@@ -509,6 +510,14 @@ SELECT extversion FROM pg_extension WHERE extname = 'vector';
 ```
 
 Existing volumes are not re-initialized when the image changes. After pulling a new `POSTGRES_IMAGE` and recreating `postgres`, run `CREATE EXTENSION IF NOT EXISTS vector;` in each database that needs pgvector.
+
+**OS / glibc change** (e.g. `16-3.5-pgvector` bullseye → `16-3.7-pgvector` trixie): do not reuse `postgres-data`. Preview or run the cutover script (compose service `postgres`, volume `postgres-data`):
+
+```bash
+./scripts/pg-os-cutover.sh              # print plan
+CONFIRM=yes ./scripts/pg-os-cutover.sh --run
+# disposable data: CONFIRM=yes ./scripts/pg-os-cutover.sh --run --wipe-only
+```
 
 ### Upgrade images
 
@@ -834,6 +843,7 @@ server-infra/
 │   ├── manage-redis-acl.ps1 / manage-redis-acl.sh
 │   ├── add-hosts.ps1
 │   ├── pg-backup.sh
+│   ├── pg-os-cutover.sh
 │   └── setup-traefik-logrotate.sh
 └── apps/
     └── example-app/
