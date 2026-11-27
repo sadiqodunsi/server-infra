@@ -109,14 +109,15 @@ services:
   # ---------------------------------------------------------------------------
   # Used by apps for: session storage, caching, job queues (Bull/BullMQ)
   # Data persists in Redis volume for durability across restarts.
+  # mem_limit must stay above REDIS_MAXMEMORY (AOF/overhead); prod .env uses 2g.
   # ---------------------------------------------------------------------------
   redis:
     image: redis:7.4.8-alpine3.21
     container_name: redis
     restart: unless-stopped
     logging: *default-logging
-    mem_limit: 1g
-    mem_reservation: 256m
+    mem_limit: 3g
+    mem_reservation: 1g
     security_opt:
       - no-new-privileges:true
     # Ports exposed only in docker-compose.local.yml (localhost dev access)
