@@ -82,11 +82,13 @@ compose_exec() {
 }
 
 wait_healthy() {
-  local i
-  for i in $(seq 1 60); do
-    if compose_exec 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; then
+  # Expand POSTGRES_* inside the container (compose sets them), not on the host.
+  local attempt=0
+  while [ "$attempt" -lt 60 ]; do
+    if compose_exec "pg_isready -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"" >/dev/null 2>&1; then
       return 0
     fi
+    attempt=$((attempt + 1))
     sleep 2
   done
   echo "Timed out waiting for $SERVICE to become ready" >&2
@@ -153,7 +155,7 @@ EOF
 run_dump() {
   mkdir -p "$DUMP_DIR"
   echo "Dumping all roles/databases from $SERVICE → $DUMP_FILE"
-  compose_exec 'pg_dumpall -U "$POSTGRES_USER"' | gzip > "$DUMP_FILE"
+  compose_exec "pg_dumpall -U \"\$POSTGRES_USER\"" | gzip > "$DUMP_FILE"
   ls -lh "$DUMP_FILE"
 }
 
@@ -176,13 +178,13 @@ run_restore() {
   echo "Restoring $DUMP_FILE into $SERVICE"
   # Init already created the superuser + POSTGRES_DB; dumpall may emit
   # "already exists" for those — continue so object data still loads.
-  gunzip -c "$DUMP_FILE" | compose_exec 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=0'
+  gunzip -c "$DUMP_FILE" | compose_exec "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -v ON_ERROR_STOP=0"
 }
 
 run_verify() {
   echo "Verifying extensions in \$POSTGRES_DB"
-  compose_exec 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT PostGIS_Version();"'
-  compose_exec 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT extversion FROM pg_extension WHERE extname = '\''vector'\'';"'
+  compose_exec "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT PostGIS_Version();\""
+  compose_exec "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT extversion FROM pg_extension WHERE extname = 'vector';\""
 }
 
 if [ "$DO_RUN" -eq 0 ]; then
