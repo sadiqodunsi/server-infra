@@ -12,23 +12,22 @@ For day-to-day commands (compose files, maintenance UIs, backups, troubleshootin
 
 | Environment | Host | Compose files | Postgres | Typical path on server |
 | ----------- | ---- | ------------- | -------- | ---------------------- |
-| **Local** | Docker Desktop | `docker-compose.yml` + `staging` + `local` + `admin` | Docker (`POSTGRES_IMAGE` from GHCR) | your clone |
-| **Staging** | EC2 | `docker-compose.yml` + `staging` + `admin` | Docker (`POSTGRES_IMAGE` from GHCR) | e.g. `/opt/platform/server-infra` |
-| **Production** | EC2 | `docker-compose.yml` + `admin` | Managed off-host (RDS, etc.) — **no** Docker `postgres` service | e.g. `/opt/platform/server-infra` |
+| **Local** | Docker Desktop | `docker-compose.yml` + `staging` + `local` + `admin` | Docker, PostGIS + pgvector (`POSTGRES_IMAGE`) | your clone |
+| **Staging** | EC2 | `docker-compose.yml` + `staging` + `admin` | Docker, PostGIS + pgvector (`POSTGRES_IMAGE`) | e.g. `/opt/platform/server-infra` |
+| **Production** | EC2 | `docker-compose.yml` + `admin` | Docker, official `postgres:19` | e.g. `/opt/platform/server-infra` |
 
 Staging and production are **separate EC2 instances** (different IPs, different `.env` files).
 
 **Always-on services**
 
-- **Staging:** `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`
-- **Production:** `traefik`, `redis`, `redis-cache`, `uptime-kuma` (no `postgres`, no `pgadmin`)
+- **Staging and production:** `traefik`, `redis`, `redis-cache`, `postgres`, `uptime-kuma`
 
-**Maintenance profile (`--profile admin`):** `redisinsight`, `portainer` — all environments; not started by default.
+**Maintenance profile (`--profile admin`):** `pgadmin`, `redisinsight`, `portainer` — all environments; not started by default. pgAdmin on a host only reaches Postgres on that host.
 
 **Networks (created by this stack, shared with apps):**
 
 - `traefik-network` — ingress / reverse proxy
-- `backend-network` — Redis, Redis-cache, Postgres (staging), app containers
+- `backend-network` — Postgres, Redis, Redis-cache, app containers
 
 Apps (e.g. viscorner-backend) attach to these external networks. Infra deploy uses `docker compose up -d` only — never `docker compose down` on shared hosts.
 
@@ -73,7 +72,7 @@ Set in **local** and **staging server** `.env`:
 POSTGRES_IMAGE=ghcr.io/sadiqodunsi/server-infra/postgres:16-3.7-pgvector
 ```
 
-Production does not use this (managed Postgres).
+Production runs `postgres:19` from Docker Hub, pinned in `docker-compose.yml`. Leave `POSTGRES_IMAGE` unset there.
 
 **First time:** merge to `main` or `stage` so CI publishes the image, or run **Build Postgres image** manually in Actions. Until the image exists on GHCR, `docker compose pull` for `postgres` will fail.
 
@@ -132,7 +131,9 @@ Never commit this file. Per host:
 | ------- | ------- | ---------- |
 | `COMPOSE_FILE` | `docker-compose.yml:docker-compose.staging.yml:docker-compose.admin.yml` | `docker-compose.yml:docker-compose.admin.yml` |
 | `DOMAIN`, `INFRA_HOST_SUFFIX`, `ACME_EMAIL`, `ADMIN_IP_ALLOWLIST` | Yes | Yes |
-| `POSTGRES_IMAGE`, `POSTGRES_*`, `PGADMIN_*` | Yes | No (managed Postgres for apps) |
+| `POSTGRES_IMAGE` | Yes (GHCR PostGIS + pgvector) | No (official `postgres:19`) |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Yes | Yes |
+| `PGADMIN_EMAIL`, `PGADMIN_PASSWORD` | Yes (before starting pgAdmin) | Yes (before starting pgAdmin) |
 | `REDIS_MAXMEMORY`, `REDIS_MAXMEMORY_POLICY` | Yes (≤768mb queues) | Yes (typically 2g queues) |
 | `REDIS_CACHE_MAXMEMORY`, `REDIS_CACHE_MAXMEMORY_POLICY` | Yes (≤256mb) | Yes (typically 512mb, `allkeys-lru`) |
 | `PORTAINER_EXPOSE` | As needed | `false` unless maintenance |
@@ -142,9 +143,10 @@ See `.env.example` for the full list.
 ### 3. DNS and security group
 
 - Inbound: `22` (restricted), `80`, `443`
-- A records to the host IP: `traefik<suffix>.<domain>`, `uptime<suffix>.<domain>`, staging also `pgadmin<suffix>.<domain>`
+- A records to the host IP: `traefik<suffix>.<domain>`, `uptime<suffix>.<domain>`
+- Add `pgadmin<suffix>.<domain>` only if you publish pgAdmin (admin profile)
 
-### 4. Staging only — backups
+### 4. Backups (production and staging)
 
 ```bash
 # Optional S3 in .env: S3_BUCKET, S3_PREFIX, AWS_REGION
@@ -157,8 +159,8 @@ sudo systemctl enable --now server-infra-pg-backup.timer
 
 ### 5. Production only
 
-- Managed Postgres for apps (not `postgres:5432` in Docker)
 - Host logrotate: `./scripts/setup-traefik-logrotate.sh`
+- Leave `POSTGRES_IMAGE` unset. The baseline image is `postgres:19`
 
 ### 6. Publish Postgres image (staging / local)
 
@@ -174,10 +176,10 @@ Checklist after bootstrap on each EC2 host (see [Bootstrap checklist](#bootstrap
 2. `/opt/platform/server-infra` (or your path) owned by the deploy user
 3. `scripts/setup.sh` + `scripts/generate-auth.sh`; strong secrets in `.env`, `redis/.users.acl`, `traefik/auth/.htpasswd`
 4. `COMPOSE_FILE` in `.env` per environment (see `.env.example`)
-5. **Staging only:** `POSTGRES_IMAGE` pointing at the GHCR image tag (or digest)
+5. **Staging and local:** `POSTGRES_IMAGE` pointing at the GHCR image tag (or digest)
 6. DNS A records for admin subdomains; security group: `22` (restricted), `80`, `443`
-7. **Staging only:** systemd backup timer (`server-infra-pg-backup.*`)
-8. **Production:** managed Postgres for apps (no Docker `postgres` service)
+7. systemd backup timer (`server-infra-pg-backup.*`) on production and staging
+8. **Production:** apps use Docker Postgres (`postgres:5432` on `backend-network`)
 9. **Production:** `logrotate` + `./scripts/setup-traefik-logrotate.sh`
 
 **If you enable auto-deploy later:** authorize the deploy SSH public key on each host (`~/.ssh/authorized_keys`) and configure GitHub Environments per [Auto-deploy](#auto-deploy-via-github-actions-optional--disabled-by-default).
@@ -215,13 +217,14 @@ docker compose up -d --force-recreate traefik
 
 ### Staging-specific notes
 
-- Pulls `POSTGRES_IMAGE` from GHCR along with Traefik, Redis, pgAdmin, etc.
+- Pulls `POSTGRES_IMAGE` from GHCR along with Traefik, Redis, and the official images. pgAdmin is not always on.
 - Changing `postgres/Dockerfile` requires a merge to `main`/`stage` first so GHCR has a new image, then `git pull` + `docker compose pull` + `up -d` on the server.
 - Existing Postgres volumes are **not** re-initialized when the image changes. Enable `vector` in app DBs manually if needed (`CREATE EXTENSION IF NOT EXISTS vector;`). See README.
 
 ### Production-specific notes
 
-- No Docker Postgres service; apps use managed Postgres connection strings.
+- Pulls official `postgres:19` from Docker Hub. Leave `POSTGRES_IMAGE` unset on this host.
+- Apps use host `postgres` on `backend-network`.
 - Infra changes are still `git pull` + `docker compose pull` + `up -d`.
 
 ---
@@ -251,7 +254,7 @@ docker compose up -d --force-recreate traefik
 - `postgres-data`, `redis-data` (queue Redis only), `traefik-letsencrypt`, `traefik-logs`, `pgadmin-data`, `uptime-kuma-data`, etc.
 - `redis-cache` has **no** durable volume (ephemeral cache; loss on restart is OK).
 
-Back up volumes / use `pg-backup.sh` on staging for Postgres.
+Back up volumes. Use `pg-backup.sh` on production and staging for Postgres.
 
 ---
 
@@ -262,7 +265,7 @@ You SSH manually for:
 - Deploying infra changes (`git pull`, compose pull/up)
 - Secret changes (`.env`, Redis ACL, BasicAuth)
 - Pinning `POSTGRES_IMAGE` to a digest or `sha-<commit>`
-- Admin tools: `docker compose --profile admin up -d redisinsight portainer traefik`
+- Admin tools: `docker compose --profile admin up -d pgadmin redisinsight portainer traefik`
 - `ADMIN_IP_ALLOWLIST` updates (edit `.env`, then `docker compose up -d traefik`)
 
 ---

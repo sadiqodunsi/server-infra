@@ -4,17 +4,11 @@
 # COMPOSE_FILE=docker-compose.yml:docker-compose.staging.yml
 # docker compose up -d
 
-# Maintenance
-# docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.admin.yml --profile admin up -d redisinsight portainer traefik
+# Maintenance (pgAdmin, RedisInsight, Portainer)
+# docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.admin.yml --profile admin up -d pgadmin redisinsight portainer traefik
 # Or set in .env (Linux/macOS colon, Windows semicolon):
 # COMPOSE_FILE=docker-compose.yml:docker-compose.staging.yml:docker-compose.admin.yml
-# docker compose --profile admin up -d redisinsight portainer traefik
-
-x-logging: &default-logging
-  driver: json-file
-  options:
-    max-size: "10m"
-    max-file: "5"
+# docker compose --profile admin up -d pgadmin redisinsight portainer traefik
 
 services:
   # Prod baseline uses 3g/1g for queue Redis; keep staging lighter.
@@ -28,79 +22,12 @@ services:
     mem_limit: 384m
     mem_reservation: 128m
 
-  # PostGIS 16-3.7 + pgvector. Image is built in CI and published to GHCR (see build-postgres.yml).
+  # PostGIS 16-3.7 + pgvector. Replaces postgres:19 from the baseline.
+  # Image is built in CI and published to GHCR (see build-postgres.yml).
+  # Lighter memory than production, same idea as the Redis limits above.
   postgres:
     image: ${POSTGRES_IMAGE:?Set POSTGRES_IMAGE in .env — see .env.example}
-    container_name: postgres
-    restart: unless-stopped
-    logging: *default-logging
     mem_limit: 1g
     mem_reservation: 256m
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-      PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
-      - postgres-data:/var/lib/postgresql/data
       - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
-    networks:
-      - backend-network
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
-  # ---------------------------------------------------------------------------
-  # PGADMIN - Database Management UI (staging only)
-  # ---------------------------------------------------------------------------
-  # Web UI for the staging Postgres container. Not deployed on production (managed RDS).
-  # Domain: pgadmin<INFRA_HOST_SUFFIX>.<DOMAIN> (e.g. pgadmin-staging.example.com)
-  # ---------------------------------------------------------------------------
-  pgadmin:
-    image: dpage/pgadmin4:9.13.0
-    container_name: pgadmin
-    restart: unless-stopped
-    logging: *default-logging
-    mem_limit: 512m
-    mem_reservation: 256m
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
-      PGADMIN_CONFIG_SERVER_MODE: "True"
-      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "True"
-      # pgAdmin runs behind multiple proxies in (Cloudflare -> Traefik -> pgAdmin).
-      # These settings prevent redirect loops and cookie issues when Cloudflare proxy is enabled.
-      PGADMIN_CONFIG_PROXY_X_FOR_COUNT: "2"
-      PGADMIN_CONFIG_PROXY_X_PROTO_COUNT: "2"
-      PGADMIN_CONFIG_PROXY_X_HOST_COUNT: "2"
-      PGADMIN_CONFIG_PROXY_X_PORT_COUNT: "2"
-      PGADMIN_CONFIG_ENHANCED_COOKIE_PROTECTION: "False"
-    volumes:
-      - pgadmin-data:/var/lib/pgadmin
-    networks:
-      - traefik-network
-      - backend-network
-    depends_on:
-      postgres:
-        condition: service_healthy
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.pgadmin.rule=Host(`pgadmin${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
-      - "traefik.http.routers.pgadmin.entrypoints=websecure"
-      - "traefik.http.routers.pgadmin.service=pgadmin"
-      # - "traefik.http.routers.pgadmin.middlewares=admin-ipallowlist,admin-auth"
-      - "traefik.http.routers.pgadmin.middlewares=admin-auth"
-      - "traefik.http.services.pgadmin.loadbalancer.server.port=80"
-
-volumes:
-  postgres-data:
-    name: postgres-data
-  pgadmin-data:
-    name: pgadmin-data

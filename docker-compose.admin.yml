@@ -1,7 +1,7 @@
-# Admin overlay — RedisInsight and Portainer (admin profile, all environments).
+# Admin overlay — pgAdmin, RedisInsight, and Portainer (admin profile, all environments).
 # Merge this file in every environment; services start only with --profile admin.
 #
-#   docker compose --profile admin up -d redisinsight portainer traefik
+#   docker compose --profile admin up -d pgadmin redisinsight portainer traefik
 #
 x-logging: &default-logging
   driver: json-file
@@ -10,6 +10,49 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
+  # ---------------------------------------------------------------------------
+  # PGADMIN - Database UI (optional, all environments)
+  # ---------------------------------------------------------------------------
+  # Talks to the Postgres container on this host only (backend-network).
+  # Domain: pgadmin<INFRA_HOST_SUFFIX>.<DOMAIN> (e.g. pgadmin-staging.example.com)
+  # ---------------------------------------------------------------------------
+  pgadmin:
+    image: dpage/pgadmin4:9.13.0
+    container_name: pgadmin
+    profiles:
+      - admin
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 512m
+    mem_reservation: 256m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+      PGADMIN_CONFIG_SERVER_MODE: "True"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "True"
+      # pgAdmin runs behind multiple proxies (Cloudflare -> Traefik -> pgAdmin).
+      # These settings prevent redirect loops and cookie issues when Cloudflare proxy is enabled.
+      PGADMIN_CONFIG_PROXY_X_FOR_COUNT: "2"
+      PGADMIN_CONFIG_PROXY_X_PROTO_COUNT: "2"
+      PGADMIN_CONFIG_PROXY_X_HOST_COUNT: "2"
+      PGADMIN_CONFIG_PROXY_X_PORT_COUNT: "2"
+      PGADMIN_CONFIG_ENHANCED_COOKIE_PROTECTION: "False"
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+    networks:
+      - traefik-network
+      - backend-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.pgadmin.rule=Host(`pgadmin${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
+      - "traefik.http.routers.pgadmin.entrypoints=websecure"
+      - "traefik.http.routers.pgadmin.service=pgadmin"
+      # - "traefik.http.routers.pgadmin.middlewares=admin-ipallowlist,admin-auth"
+      - "traefik.http.routers.pgadmin.middlewares=admin-auth"
+      - "traefik.http.services.pgadmin.loadbalancer.server.port=80"
+
   redisinsight:
     image: redis/redisinsight:3.2.0
     container_name: redisinsight
@@ -64,3 +107,7 @@ services:
       # - "traefik.http.routers.portainer.middlewares=admin-ipallowlist,admin-auth"
       - "traefik.http.routers.portainer.middlewares=admin-auth"
       - "traefik.http.services.portainer.loadbalancer.server.port=9000"
+
+volumes:
+  pgadmin-data:
+    name: pgadmin-data

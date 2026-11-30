@@ -6,9 +6,9 @@ Services in this stack:
 
 - Traefik (reverse proxy + TLS)
 - Redis (queues / BullMQ, `noeviction`) and Redis-cache (app caches, `allkeys-lru`) with shared ACL users
-- Postgres (PostGIS + pgvector) (self-hosted on staging only; production uses managed Postgres)
-- pgAdmin (staging only), Uptime Kuma (admin/ops tools)
-- RedisInsight, Portainer (`docker-compose.admin.yml`, `admin` profile — all environments)
+- Postgres in Docker on every host (official `postgres:19` in production; PostGIS + pgvector image on staging and local)
+- Uptime Kuma (always on)
+- pgAdmin, RedisInsight, Portainer (`docker-compose.admin.yml`, `admin` profile — all environments)
 
 This document is the operational guide for setup, maintenance, backup, and troubleshooting.
 
@@ -26,11 +26,11 @@ Run through this checklist before first production deploy:
 - [ ] Secret files exist and are permissioned to owner-only (`chmod 600`)
 - [ ] Host `logrotate` is installed and Traefik access-log rotation is configured (`./scripts/setup-traefik-logrotate.sh`)
 - [ ] `PORTAINER_EXPOSE=false` unless in an active maintenance window
-- [ ] Managed Postgres connection details configured for apps (not the Docker `postgres` service)
-- [ ] **Staging only:** `POSTGRES_IMAGE` set to the GHCR Postgres image (see `.env.example`)
-- [ ] **Staging only:** `PGADMIN_EMAIL` / `PGADMIN_PASSWORD` set for pgAdmin
-- [ ] **Staging only:** backup is configured (`S3_BUCKET`/`AWS_REGION` as needed + systemd timer enabled)
-- [ ] **Staging only:** backup path tested (`./scripts/pg-backup.sh`) and restore command validated
+- [ ] `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` set (apps use host `postgres` on `backend-network`)
+- [ ] **Staging and local only:** `POSTGRES_IMAGE` set to the GHCR PostGIS + pgvector image (see `.env.example`)
+- [ ] `PGADMIN_EMAIL` / `PGADMIN_PASSWORD` set before starting pgAdmin
+- [ ] Backup is configured (`S3_BUCKET`/`AWS_REGION` as needed + systemd timer enabled)
+- [ ] Backup path tested (`./scripts/pg-backup.sh`) and restore command validated
 
 CI and Postgres image publish via GitHub Actions — see [DEPLOYMENT.md](DEPLOYMENT.md). Servers are still updated with `git pull` and Compose.
 
@@ -47,30 +47,30 @@ CI and Postgres image publish via GitHub Actions — see [DEPLOYMENT.md](DEPLOYM
 
 | File                         | Purpose                                                                |
 | ---------------------------- | ---------------------------------------------------------------------- |
-| `docker-compose.yml`         | Production baseline: Traefik, Redis, Redis-cache, Uptime Kuma (no Postgres, no pgAdmin) |
-| `docker-compose.staging.yml` | Staging: Postgres (PostGIS + pgvector) + pgAdmin (merge with baseline) |
-| `docker-compose.admin.yml`   | RedisInsight + Portainer with `admin` profile (maintenance, all envs)    |
+| `docker-compose.yml`         | Always-on baseline: Traefik, Redis, Redis-cache, Postgres (`postgres:19`), Uptime Kuma |
+| `docker-compose.staging.yml` | Staging differences: PostGIS + pgvector image, init scripts, lower memory |
+| `docker-compose.admin.yml`   | pgAdmin, RedisInsight, and Portainer with `admin` profile (all envs)     |
 | `docker-compose.local.yml`   | Local: HTTP Traefik routers + loopback Postgres/Redis ports              |
 
 ### Exposure model
 
 - Production (`docker compose up -d` with `COMPOSE_FILE` including `docker-compose.admin.yml`):
-  - `redis` and `redis-cache` are internal only (no host-port publish)
-  - Postgres is managed off-host; apps connect via `DATABASE_URL` / host env
-  - RedisInsight and Portainer require `--profile admin` (not started by default)
-- Staging (also merge `docker-compose.staging.yml`):
   - `postgres`, `redis`, and `redis-cache` are internal only (no host-port publish)
-  - pgAdmin is always on; RedisInsight/Portainer need `--profile admin`
+  - Apps reach Postgres at host `postgres` port `5432` on `backend-network`
+  - pgAdmin, RedisInsight, and Portainer require `--profile admin` (not started by default)
+- Staging (also merge `docker-compose.staging.yml`):
+  - Same exposure as production. Postgres image is PostGIS + pgvector instead of `postgres:19`
+  - pgAdmin, RedisInsight, and Portainer need `--profile admin`
 - Local (also merge `docker-compose.local.yml`):
   - Postgres / queue Redis (`6379`) / cache Redis (`6380`) bind to `127.0.0.1` only
   - local HTTP routers are enabled for testing
-  - RedisInsight/Portainer need `--profile admin` (same as prod/staging)
+  - pgAdmin, RedisInsight, and Portainer need `--profile admin`
 
 Set `COMPOSE_FILE` in `.env` (recommended) or pass `-f` flags on each command. See [Compose command reference](#compose-command-reference).
 
 ### Compose command reference
 
-RedisInsight and Portainer live in `docker-compose.admin.yml` behind the `admin` profile. A normal `docker compose up -d` never starts them — you need `--profile admin` when you want maintenance UIs.
+pgAdmin, RedisInsight, and Portainer live in `docker-compose.admin.yml` behind the `admin` profile. A normal `docker compose up -d` never starts them — you need `--profile admin` when you want a maintenance UI. pgAdmin on one host only sees Postgres on that same host.
 
 **Recommended:** include `docker-compose.admin.yml` in `COMPOSE_FILE` on every host. Then day-to-day commands stay short; maintenance only adds `--profile admin`.
 
@@ -89,10 +89,11 @@ RedisInsight and Portainer live in `docker-compose.admin.yml` behind the `admin`
 | Start stack | `docker compose up -d` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml up -d` |
 | Status | `docker compose ps` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml ps` |
 | Stop stack | `docker compose down` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml down` |
-| **Start maintenance** | `docker compose --profile admin up -d redisinsight portainer traefik` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml --profile admin up -d redisinsight portainer traefik` |
+| **Start maintenance** | `docker compose --profile admin up -d pgadmin redisinsight portainer traefik` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml --profile admin up -d pgadmin redisinsight portainer traefik` |
+| **Start pgAdmin only** | `docker compose --profile admin up -d pgadmin traefik` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml --profile admin up -d pgadmin traefik` |
 | **Start RedisInsight only** | `docker compose --profile admin up -d redisinsight traefik` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml --profile admin up -d redisinsight traefik` |
 | **Start Portainer only** (set `PORTAINER_EXPOSE=true` first) | `docker compose --profile admin up -d portainer traefik` | `docker compose -f docker-compose.yml -f docker-compose.admin.yml --profile admin up -d portainer traefik` |
-| **Stop maintenance** | `docker compose stop redisinsight portainer` | same |
+| **Stop maintenance** | `docker compose stop pgadmin redisinsight portainer` | same |
 | **End Portainer exposure** | set `PORTAINER_EXPOSE=false`, then `docker compose up -d traefik` | same |
 
 #### Staging
@@ -102,22 +103,22 @@ Same as production, but `COMPOSE_FILE` / `-f` list also includes `docker-compose
 | Action | With `COMPOSE_FILE` set | Without `COMPOSE_FILE` (explicit `-f`) |
 | ------ | ----------------------- | -------------------------------------- |
 | Start stack | `docker compose up -d` | `docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.admin.yml up -d` |
-| **Start maintenance** | `docker compose --profile admin up -d redisinsight portainer traefik` | `docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.admin.yml --profile admin up -d redisinsight portainer traefik` |
-| **Stop maintenance** | `docker compose stop redisinsight portainer` | same |
+| **Start maintenance** | `docker compose --profile admin up -d pgadmin redisinsight portainer traefik` | `docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.admin.yml --profile admin up -d pgadmin redisinsight portainer traefik` |
+| **Stop maintenance** | `docker compose stop pgadmin redisinsight portainer` | same |
 | **End Portainer exposure** | set `PORTAINER_EXPOSE=false`, then `docker compose up -d traefik` | same |
 
-Staging always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`.
+Staging always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `uptime-kuma`. Add `--profile admin` for `pgadmin`, `redisinsight`, and `portainer`.
 
 #### Local
 
 | Action | With `COMPOSE_FILE` set | Without `COMPOSE_FILE` (explicit `-f`) |
 | ------ | ----------------------- | -------------------------------------- |
 | Start stack | `docker compose up -d` | `docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml up -d` |
-| **Start maintenance UIs** | `docker compose --profile admin up -d redisinsight portainer traefik` | `docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml --profile admin up -d redisinsight portainer traefik` |
-| **Stop maintenance** | `docker compose stop redisinsight portainer` | same |
+| **Start maintenance UIs** | `docker compose --profile admin up -d pgadmin redisinsight portainer traefik` | `docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml --profile admin up -d pgadmin redisinsight portainer traefik` |
+| **Stop maintenance** | `docker compose stop pgadmin redisinsight portainer` | same |
 | **End Portainer exposure** | set `PORTAINER_EXPOSE=false`, then `docker compose up -d traefik` | same |
 
-Local always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`. Add `--profile admin` for `redisinsight` and `portainer`.
+Local always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `uptime-kuma`. Add `--profile admin` for `pgadmin`, `redisinsight`, and `portainer`.
 
 For Portainer on staging/production, set `PORTAINER_EXPOSE=true` in `.env` before starting it, so Traefik publishes the route. RedisInsight is always routed when its container is running.
 
@@ -130,8 +131,8 @@ Admin URLs use a **single subdomain level** under one zone:
 | Environment | `.env`                                             | Example admin URLs                                      |
 | ----------- | -------------------------------------------------- | ------------------------------------------------------- |
 | Production  | `DOMAIN=example.com`, `INFRA_HOST_SUFFIX=` (empty) | `https://traefik.example.com`, `https://uptime.example.com` |
-| Staging     | `DOMAIN=example.com`, `INFRA_HOST_SUFFIX=-staging` | `https://pgadmin-staging.example.com`, `https://uptime-staging.example.com` |
-| Local       | `DOMAIN=local.com`, `INFRA_HOST_SUFFIX=`           | `http://pgadmin.local.com`, `http://redis.local.com`    |
+| Staging     | `DOMAIN=example.com`, `INFRA_HOST_SUFFIX=-staging` | `https://uptime-staging.example.com`, `https://pgadmin-staging.example.com` (pgAdmin only while the admin profile is up) |
+| Local       | `DOMAIN=local.com`, `INFRA_HOST_SUFFIX=`           | `http://uptime.local.com`, `http://pgadmin.local.com` (pgAdmin only with `--profile admin`) |
 
 Create matching **proxied** DNS A/AAAA records in the `example.com` zone for each hostname Traefik routes.
 
@@ -153,7 +154,7 @@ Create matching **proxied** DNS A/AAAA records in the `example.com` zone for eac
   - `read_only: true`
   - `tmpfs: /tmp`
   - `--ping=true` + Docker healthcheck
-- Healthchecks on Traefik, Redis, and Redis-cache (Postgres when staging overlay is used)
+- Healthchecks on Traefik, Redis, Redis-cache, and Postgres
 - Docker log rotation and memory limits
 
 ---
@@ -166,7 +167,7 @@ Create matching **proxied** DNS A/AAAA records in the `example.com` zone for eac
 | `scripts/generate-auth.ps1` / `scripts/generate-auth.sh`       | Create `traefik/auth/.htpasswd`                             | Optional | Required     |
 | `scripts/add-hosts.ps1`                                        | Add hosts entries from `.env` `DOMAIN` (Windows local only) | Yes      | No           |
 | `scripts/manage-redis-acl.ps1` / `scripts/manage-redis-acl.sh` | Add/update per-app Redis ACL users                          | Optional | Recommended  |
-| `scripts/pg-backup.sh`                                         | Postgres backup; optional S3 upload (staging Docker DB)     | Optional | Staging only |
+| `scripts/pg-backup.sh`                                         | Postgres backup; optional S3 upload                         | Optional | Yes          |
 | `scripts/pg-os-cutover.sh`                                     | One-time dump/wipe/restore when Postgres image OS changes   | Optional | Staging only |
 | `scripts/setup-traefik-logrotate.sh`                           | Install host logrotate for Traefik `access.log` volume file | No       | Recommended  |
 
@@ -188,7 +189,7 @@ cd C:\path\to\server-infra
 .\scripts\add-hosts.ps1
 docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml up -d
 docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml ps
-docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml --profile admin up -d redisinsight portainer traefik
+docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml --profile admin up -d pgadmin redisinsight portainer traefik
 ```
 
 ### Staging server (quick)
@@ -218,8 +219,8 @@ Then immediately:
 - set strong secrets in `.env` and `redis/.users.acl`
 - set strict `ADMIN_IP_ALLOWLIST`
 - verify DNS for admin subdomains
-- Configure apps to use your **managed Postgres** endpoint (not `postgres:5432`)
-- Use your provider's backup/snapshot tooling for production databases
+- Configure apps to use Docker Postgres at host `postgres`, port `5432`
+- Enable the backup timer (see [Backups and Restore](#9-backups-and-restore))
 
 Recommended on Linux hosts:
 
@@ -301,15 +302,15 @@ It adds:
 ```powershell
 docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml up -d
 docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml ps
-docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml --profile admin up -d redisinsight portainer traefik
+docker compose -f docker-compose.yml -f docker-compose.staging.yml -f docker-compose.local.yml -f docker-compose.admin.yml --profile admin up -d pgadmin redisinsight portainer traefik
 ```
 
-Expected always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `pgadmin`, `uptime-kuma`. With `--profile admin`: also `redisinsight`, `portainer`.
+Expected always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `uptime-kuma`. With `--profile admin`: also `pgadmin`, `redisinsight`, `portainer`.
 
 ### Step 6: Access local URLs
 
 - `http://traefik.<DOMAIN>`
-- `http://pgadmin<INFRA_HOST_SUFFIX>.<DOMAIN>`
+- `http://pgadmin<INFRA_HOST_SUFFIX>.<DOMAIN>` (after `--profile admin`)
 - `http://uptime<INFRA_HOST_SUFFIX>.<DOMAIN>`
 - `http://redis<INFRA_HOST_SUFFIX>.<DOMAIN>` (after `--profile admin`)
 - `http://docker<INFRA_HOST_SUFFIX>.<DOMAIN>` (after `--profile admin`; set `PORTAINER_EXPOSE=true` for Portainer)
@@ -318,7 +319,7 @@ Expected always-on services: `traefik`, `redis`, `redis-cache`, `postgres`, `pga
 
 ## 5) Staging Setup on EC2 (Detailed)
 
-Use the production baseline plus the staging overlay so Postgres runs in Docker on the staging host.
+Use the production baseline plus the staging overlay so Postgres is the PostGIS + pgvector image.
 
 ### Start staging stack
 
@@ -332,17 +333,7 @@ Set `COMPOSE_FILE=docker-compose.yml:docker-compose.staging.yml:docker-compose.a
 
 ### Staging backups
 
-`./scripts/pg-backup.sh` and the `server-infra-pg-backup.timer` systemd unit target the staging Postgres container. Enable them on staging only:
-
-```bash
-# Optional S3 config in .env: S3_BUCKET, S3_PREFIX, AWS_REGION
-./scripts/pg-backup.sh
-sudo cp /opt/server-infra/server-infra-pg-backup.service /etc/systemd/system/
-sudo cp /opt/server-infra/server-infra-pg-backup.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now server-infra-pg-backup.timer
-systemctl list-timers server-infra-pg-backup.timer
-```
+Use the same backup script and systemd timer as production. Commands are in [Backups and Restore](#9-backups-and-restore). The script follows `COMPOSE_FILE` in `.env`, so it dumps whichever Postgres this host is running.
 
 ---
 
@@ -356,6 +347,7 @@ systemctl list-timers server-infra-pg-backup.timer
 - DNS A records -> EC2 IP:
   - `traefik<INFRA_HOST_SUFFIX>.<DOMAIN>`
   - `uptime<INFRA_HOST_SUFFIX>.<DOMAIN>`
+  - optional `pgadmin<INFRA_HOST_SUFFIX>.<DOMAIN>` (only when pgAdmin admin profile is running)
   - optional `redis<INFRA_HOST_SUFFIX>.<DOMAIN>` (only when RedisInsight admin profile is running)
   - optional `docker<INFRA_HOST_SUFFIX>.<DOMAIN>` (Portainer maintenance)
 - Docker + Compose installed
@@ -370,7 +362,7 @@ cd /opt/server-infra
 
 Edit secrets:
 
-- `.env` (domain, allowlist, Redis settings; DB creds for staging only)
+- `.env` (domain, allowlist, `POSTGRES_*`, Redis settings)
 - `redis/.users.acl` (redis_admin + app users)
 
 Recommended on Linux hosts:
@@ -391,19 +383,20 @@ Set `COMPOSE_FILE=docker-compose.yml:docker-compose.admin.yml` in `.env` to shor
 
 ### Step 4: Validate
 
-- Traefik, Redis, and Redis-cache are `healthy`
-- apps reach managed Postgres using provider connection settings
+- Traefik, Redis, Redis-cache, and Postgres are `healthy`
+- apps reach Postgres at host `postgres` port `5432`
 - admin routes require BasicAuth
 - `ADMIN_IP_ALLOWLIST` blocks non-allowed IPs
 
-### Step 5: Maintenance (Portainer / RedisInsight)
+### Step 5: Maintenance (pgAdmin / Portainer / RedisInsight)
 
 See [Compose command reference](#compose-command-reference). Summary:
 
-1. Set `PORTAINER_EXPOSE=true` in `.env` when you need Portainer (not required for RedisInsight).
-2. `docker compose --profile admin up -d portainer redisinsight traefik` (with `COMPOSE_FILE` set).
-3. In RedisInsight, add two databases manually: host `redis` (queues) and host `redis-cache` (cache), both port `6379`, user `redis_admin`.
-4. When done: `docker compose stop portainer redisinsight`, set `PORTAINER_EXPOSE=false`, `docker compose up -d traefik`.
+1. Set `PORTAINER_EXPOSE=true` in `.env` when you need Portainer (not required for pgAdmin or RedisInsight).
+2. `docker compose --profile admin up -d pgadmin portainer redisinsight traefik` (with `COMPOSE_FILE` set).
+3. In pgAdmin, register server host `postgres`, port `5432`, and the `POSTGRES_USER` password. This UI only reaches Postgres on this host.
+4. In RedisInsight, add two databases manually: host `redis` (queues) and host `redis-cache` (cache), both port `6379`, user `redis_admin`.
+5. When done: `docker compose stop pgadmin portainer redisinsight`, set `PORTAINER_EXPOSE=false`, `docker compose up -d traefik`.
 
 Reset Portainer admin password if needed:
 
@@ -413,11 +406,11 @@ docker run --rm -v portainer-data:/data portainer/helper-reset-password
 docker compose --profile admin up -d portainer
 ```
 
-### Step 6: Managed Postgres
+### Step 6: Postgres
 
-- Create databases and users in your managed Postgres provider
-- Point each app's `DATABASE_URL` (or equivalent) at the managed host
-- Use a desktop SQL client (pgAdmin, DBeaver, DataGrip) from your machine via VPN/bastion, or staging pgAdmin if your network policy allows staging → RDS access
+- Create each app database and user inside the Docker Postgres container (see [Extending Infra with New Apps](#12-extending-infra-with-new-apps))
+- Point each app's `DATABASE_URL` at host `postgres`, port `5432`
+- Enable backups on this host (see [Backups and Restore](#9-backups-and-restore))
 
 ### Step 7: Recommended Traefik access log rotation
 
@@ -495,14 +488,13 @@ sudo logrotate -f /etc/logrotate.d/server-infra-traefik-access
 ### Basic service checks
 
 ```bash
-# Staging only:
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1;"
+docker compose exec postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1;"
 docker compose exec redis redis-cli ping
 ```
 
 ### PostGIS and pgvector
 
-On **staging** (Docker Postgres), PostGIS and pgvector libraries are in the GHCR image built from `postgres/Dockerfile` (`.github/workflows/build-postgres.yml`). Init scripts enable both in the default `POSTGRES_DB` on first volume init only. To enable them in another database (one-time per DB), run:
+On **staging and local**, PostGIS and pgvector are in the GHCR image built from `postgres/Dockerfile` (`.github/workflows/build-postgres.yml`). Production runs plain `postgres:19`. Init scripts enable both extensions in the default `POSTGRES_DB` on first staging volume init only. To enable them in another staging database (one-time per DB), run:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS postgis;
@@ -571,7 +563,7 @@ Guidelines:
 
 ## 9) Backups and Restore
 
-Applies to **staging** (Docker Postgres). Production databases should use your managed provider's backup tooling.
+Applies to **production and staging**. `./scripts/pg-backup.sh` reads `COMPOSE_FILE` from `.env` and dumps the Postgres container on that host. The OS-rebase script (`pg-os-cutover.sh`) stays staging-only, because only the GHCR image changes Debian versions.
 
 ### Manual backup
 
@@ -651,8 +643,8 @@ systemctl list-timers server-infra-pg-backup.timer
 ### Restore examples
 
 ```bash
-gunzip -c backups/postgres/<timestamp>/globals.sql.gz | docker compose -f docker-compose.yml -f docker-compose.staging.yml exec -T postgres psql -U postgres postgres
-gunzip -c backups/postgres/<timestamp>/app_one.sql.gz | docker compose -f docker-compose.yml -f docker-compose.staging.yml exec -T postgres psql -U postgres app_one
+gunzip -c backups/postgres/<timestamp>/globals.sql.gz | docker compose exec -T postgres psql -U postgres postgres
+gunzip -c backups/postgres/<timestamp>/app_one.sql.gz | docker compose exec -T postgres psql -U postgres app_one
 ```
 
 ---
@@ -665,7 +657,7 @@ gunzip -c backups/postgres/<timestamp>/app_one.sql.gz | docker compose -f docker
 - use strong, unique passwords
 - keep `ADMIN_IP_ALLOWLIST` narrow
 - do not expose Postgres / Redis / Redis-cache ports in production
-- run Portainer only during maintenance (`--profile admin`)
+- run pgAdmin, RedisInsight, and Portainer only during maintenance (`--profile admin`)
 
 ### Caveats
 
@@ -708,7 +700,7 @@ If Docker/service user needs access, adjust file owner/group accordingly instead
 docker compose logs -f traefik
 ```
 
-### Portainer or RedisInsight route gives 404
+### pgAdmin, Portainer, or RedisInsight route gives 404
 
 - confirm `docker-compose.admin.yml` is in your compose file list (`COMPOSE_FILE` or `-f`)
 - confirm the service was started with `--profile admin`
@@ -801,23 +793,30 @@ networks:
 .\scripts\manage-redis-acl.ps1 -Username my_api -Password "STRONG_PASSWORD" -Prefix my_api
 ```
 
-**Postgres DB and user** — on staging, from infra root with staging compose files (on production, create these in managed Postgres instead):
+**Postgres DB and user** — from infra root, with `COMPOSE_FILE` set for this host:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec postgres psql -U "$POSTGRES_USER" -d postgres -c "
+docker compose exec postgres psql -U "$POSTGRES_USER" -d postgres -c "
   CREATE USER ${APP_DB_USER} WITH PASSWORD '${APP_DB_PASSWORD}';
   CREATE DATABASE ${APP_DB_NAME} OWNER ${APP_DB_USER};
   GRANT CONNECT ON DATABASE ${APP_DB_NAME} TO ${APP_DB_USER};
   GRANT ALL PRIVILEGES ON DATABASE ${APP_DB_NAME} TO ${APP_DB_USER};
 "
-docker compose -f docker-compose.yml -f docker-compose.staging.yml exec postgres psql -U "$POSTGRES_USER" -d "$APP_DB_NAME" -c "
-  CREATE EXTENSION IF NOT EXISTS postgis;
-  CREATE EXTENSION IF NOT EXISTS vector;
+docker compose exec postgres psql -U "$POSTGRES_USER" -d "$APP_DB_NAME" -c "
   GRANT ALL ON SCHEMA public TO ${APP_DB_USER};
   GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO ${APP_DB_USER};
   GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO ${APP_DB_USER};
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO ${APP_DB_USER};
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO ${APP_DB_USER};
+"
+```
+
+On **staging and local** only, also enable PostGIS and pgvector in that database:
+
+```bash
+docker compose exec postgres psql -U "$POSTGRES_USER" -d "$APP_DB_NAME" -c "
+  CREATE EXTENSION IF NOT EXISTS postgis;
+  CREATE EXTENSION IF NOT EXISTS vector;
 "
 ```
 

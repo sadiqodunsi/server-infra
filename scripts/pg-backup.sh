@@ -24,12 +24,13 @@ mkdir -p "$RUN_DIR"
 
 echo "Creating Postgres backup set: $RUN_DIR"
 
+# Uses COMPOSE_FILE from .env (sourced above) so production and staging
+# both talk to the postgres service defined for that host.
 docker_exec() {
-  docker compose \
-    -f "$ROOT_DIR/docker-compose.yml" \
-    -f "$ROOT_DIR/docker-compose.staging.yml" \
-    --project-directory "$ROOT_DIR" \
-    exec -T postgres sh -lc "$1"
+  (
+    cd "$ROOT_DIR"
+    docker compose exec -T postgres sh -lc "$1"
+  )
 }
 
 # Expand POSTGRES_USER inside the container (compose sets it), not on the host.

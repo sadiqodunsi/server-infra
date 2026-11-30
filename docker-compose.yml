@@ -1,11 +1,11 @@
 # =============================================================================
 # Server Infrastructure Stack - Production Docker Compose
 # =============================================================================
-# App-agnostic infra: Traefik, Redis (queues), Redis-cache, Uptime Kuma.
-# RedisInsight and Portainer: docker-compose.admin.yml (admin profile).
-# pgAdmin is staging-only (docker-compose.staging.yml); production uses managed Postgres + desktop clients.
-# Postgres is not included here; production uses managed Postgres. Staging adds it via
-# docker-compose.staging.yml. Apps extend via traefik-network and backend-network.
+# App-agnostic infra: Traefik, Redis (queues), Redis-cache, Postgres, Uptime Kuma.
+# Postgres is the official image (postgres:19), internal only. Staging overrides the
+# image with PostGIS + pgvector (docker-compose.staging.yml).
+# RedisInsight, Portainer, and pgAdmin: docker-compose.admin.yml (admin profile).
+# Apps extend via traefik-network and backend-network.
 # =============================================================================
 
 name: server-infra
@@ -100,7 +100,7 @@ services:
     labels:
       # Expose this container to Traefik
       - "traefik.enable=true"
-      # BasicAuth middleware - protects admin tools (RedisInsight, Portainer, Uptime Kuma)
+      # BasicAuth middleware - protects admin tools (pgAdmin, RedisInsight, Portainer, Uptime Kuma)
       - "traefik.http.middlewares.admin-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
       # IP allowlist middleware - restricts admin tools to trusted public IPs/CIDRs
       # Disabled: rotating home IPs; re-enable with real client CIDRs (not Cloudflare ranges).
@@ -197,6 +197,38 @@ services:
       start_period: 10s
 
   # ---------------------------------------------------------------------------
+  # POSTGRES - Plain PostgreSQL (official image)
+  # ---------------------------------------------------------------------------
+  # Always on, on every host. No published ports — apps on backend-network use
+  # host `postgres` port 5432. Staging replaces the image and mounts init scripts.
+  # pgAdmin is optional (docker-compose.admin.yml, --profile admin).
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:19
+    container_name: postgres
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 4g
+    mem_reservation: 1g
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - backend-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
   # UPTIME KUMA - Service Uptime Monitoring
   # ---------------------------------------------------------------------------
   # Monitors HTTP endpoints, ports, and services. Sends alerts on downtime.
@@ -232,7 +264,7 @@ services:
 # NETWORKS
 # =============================================================================
 # traefik-network: Reverse-proxy/public network for Traefik and routable apps/UIs.
-# backend-network: Internal network for Redis/redis-cache and apps/admin tools that need data access.
+# backend-network: Internal network for Postgres, Redis, Redis-cache, and apps/admin tools that need data access.
 # =============================================================================
 networks:
   traefik-network:
@@ -253,6 +285,8 @@ volumes:
     name: traefik-letsencrypt
   traefik-logs:
     name: traefik-logs
+  postgres-data:
+    name: postgres-data
   redis-data:
     name: redis-data
   redisinsight-data:

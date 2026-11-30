@@ -163,10 +163,14 @@ check_required_env "ADMIN_IP_ALLOWLIST"
 check_required_env "POSTGRES_USER"
 check_required_env "POSTGRES_PASSWORD"
 check_required_env "POSTGRES_DB"
-if docker compose config --services 2>/dev/null | grep -qx postgres; then
-  check_required_env "POSTGRES_IMAGE"
-fi
-if docker compose config --services 2>/dev/null | grep -qx pgadmin; then
+uses_staging_postgres=false
+case "${COMPOSE_FILE:-}" in
+  *docker-compose.staging.yml*)
+    uses_staging_postgres=true
+    check_required_env "POSTGRES_IMAGE"
+    ;;
+esac
+if docker compose --profile admin config --services 2>/dev/null | grep -qx pgadmin; then
   check_required_env "PGADMIN_EMAIL"
   check_required_env "PGADMIN_PASSWORD"
 fi
@@ -221,8 +225,8 @@ else
   warn "docker compose project not running yet (this is okay pre-deploy)"
 fi
 
-REQUIRED_SERVICES="traefik redis redis-cache uptime-kuma"
-OPTIONAL_SERVICES="postgres pgadmin redisinsight portainer"
+REQUIRED_SERVICES="traefik redis redis-cache postgres uptime-kuma"
+OPTIONAL_SERVICES="pgadmin redisinsight portainer"
 for svc in $REQUIRED_SERVICES $OPTIONAL_SERVICES; do
   cid="$(docker compose ps -q "$svc" 2>/dev/null || true)"
   if [ -z "$cid" ]; then
@@ -255,10 +259,12 @@ if docker compose ps -q postgres >/dev/null 2>&1 && [ -n "$(docker compose ps -q
     warn "Skipping Postgres query check (.env POSTGRES_USER/POSTGRES_DB missing)"
   elif docker compose exec -T postgres psql -U "$PG_USER_FROM_ENV" -d "$PG_DB_FROM_ENV" -c "SELECT 1;" >/dev/null 2>&1; then
     pass "Postgres responds to SELECT 1"
-    if docker compose exec -T postgres psql -U "$PG_USER_FROM_ENV" -d "$PG_DB_FROM_ENV" -At -c "SELECT 1 FROM pg_available_extensions WHERE name = 'vector';" | grep -qx 1; then
-      pass "pgvector extension is available"
-    else
-      warn "pgvector extension is not available in this Postgres image"
+    if [ "$uses_staging_postgres" = true ]; then
+      if docker compose exec -T postgres psql -U "$PG_USER_FROM_ENV" -d "$PG_DB_FROM_ENV" -At -c "SELECT 1 FROM pg_available_extensions WHERE name = 'vector';" | grep -qx 1; then
+        pass "pgvector extension is available"
+      else
+        warn "pgvector extension is not available in this Postgres image"
+      fi
     fi
   else
     warn "Postgres query check failed (.env user/db: $PG_USER_FROM_ENV / $PG_DB_FROM_ENV)"
@@ -295,7 +301,7 @@ if [ -n "${VERIFY_DOMAIN:-}" ]; then
   if [ "${CHECK_HTTP:-0}" = "1" ]; then
     if command_exists curl; then
       HTTP_HOSTS="traefik${INFRA_HOST_SUFFIX}.${VERIFY_DOMAIN} uptime${INFRA_HOST_SUFFIX}.${VERIFY_DOMAIN}"
-      if docker compose config --services 2>/dev/null | grep -qx pgadmin; then
+      if [ -n "$(docker compose ps -q pgadmin 2>/dev/null || true)" ]; then
         HTTP_HOSTS="$HTTP_HOSTS pgadmin${INFRA_HOST_SUFFIX}.${VERIFY_DOMAIN}"
       fi
       if docker compose config --services 2>/dev/null | grep -qx redisinsight; then
