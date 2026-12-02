@@ -109,12 +109,13 @@ services:
     labels:
       # Expose this container to Traefik
       - "traefik.enable=true"
-      # admin-auth is declared once on uptime-kuma (duplicate Docker middleware names are dropped).
+      # Declare+reference BasicAuth on the same container (shared cross-container middleware names are unreliable).
+      - "traefik.http.middlewares.traefik-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
       # HTTPS router - dashboard at https://traefik.<DOMAIN>
       - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
       - "traefik.http.routers.traefik-dashboard.service=api@internal"
-      - "traefik.http.routers.traefik-dashboard.middlewares=admin-auth"
+      - "traefik.http.routers.traefik-dashboard.middlewares=traefik-auth"
       - "traefik.http.routers.traefik-dashboard.priority=100"
 
   # ---------------------------------------------------------------------------
@@ -255,14 +256,13 @@ services:
     labels:
       # Expose to Traefik
       - "traefik.enable=true"
-      # Single shared BasicAuth middleware for all admin routers (docker provider).
-      # Path is read by the Traefik process (auth mount is on the traefik service).
-      - "traefik.http.middlewares.admin-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
+      # usersfile path is opened by the Traefik process (mounted on the traefik service).
+      - "traefik.http.middlewares.uptime-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
       # HTTPS router - Uptime Kuma at https://uptime<INFRA_HOST_SUFFIX>.<DOMAIN>
       - "traefik.http.routers.uptime-kuma.rule=Host(`uptime${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.uptime-kuma.entrypoints=websecure"
       - "traefik.http.routers.uptime-kuma.service=uptime-kuma"
-      - "traefik.http.routers.uptime-kuma.middlewares=admin-auth"
+      - "traefik.http.routers.uptime-kuma.middlewares=uptime-auth"
       # Uptime Kuma listens on 3001 inside container
       - "traefik.http.services.uptime-kuma.loadbalancer.server.port=3001"
 
