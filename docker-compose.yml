@@ -55,8 +55,9 @@ services:
       - "--entrypoints.websecure.address=:443"
       # Default TLS for all routers bound to websecure (no per-router tls=true needed)
       - "--entrypoints.websecure.http.tls=true"
-      # Use Let's Encrypt resolver by default on websecure
-      - "--entrypoints.websecure.http.tls.certresolver=le"
+      # Let's Encrypt resolver for websecure. Default `le` (TLS-ALPN) works on any host.
+      # With Cloudflare orange-cloud, set ACME_CERT_RESOLVER=lecf and CF_DNS_API_TOKEN.
+      - "--entrypoints.websecure.http.tls.certresolver=${ACME_CERT_RESOLVER:-le}"
       # Redirect all HTTP traffic to HTTPS
       - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
       - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
@@ -68,19 +69,27 @@ services:
       - "--entrypoints.web.forwardedHeaders.trustedIPs=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
       - "--entrypoints.websecure.forwardedHeaders.trustedIPs=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
       # --- Let's Encrypt (ACME) ---
-      # TLS-ALPN-01 challenge: Let's Encrypt verifies domain via port 443
-      # Requires: domain DNS pointing to this server, ports 80/443 open
+      # `le` — TLS-ALPN-01 (default). Needs Let's Encrypt to reach this host on 443.
+      # Works without Cloudflare. Fails if the hostname is orange-cloud proxied.
       - "--certificatesresolvers.le.acme.tlschallenge=true"
       - "--certificatesresolvers.le.acme.email=${ACME_EMAIL}"
       - "--certificatesresolvers.le.acme.storage=/letsencrypt/acme.json"
-      # ACME CA server (prod default). Override in .env for staging/debug:
-      # ACME_CA_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory
       - "--certificatesresolvers.le.acme.caserver=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}"
+      # `lecf` — DNS-01 via Cloudflare (optional). Set ACME_CERT_RESOLVER=lecf + CF_DNS_API_TOKEN.
+      # Works with proxy on or off. Not required to run this stack.
+      - "--certificatesresolvers.lecf.acme.dnschallenge=true"
+      - "--certificatesresolvers.lecf.acme.dnschallenge.provider=cloudflare"
+      - "--certificatesresolvers.lecf.acme.dnschallenge.resolvers=1.1.1.1:53,1.0.0.1:53"
+      - "--certificatesresolvers.lecf.acme.email=${ACME_EMAIL}"
+      - "--certificatesresolvers.lecf.acme.storage=/letsencrypt/acme-cloudflare.json"
+      - "--certificatesresolvers.lecf.acme.caserver=${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}"
       # --- Logging ---
       - "--log.level=INFO"
       - "--accesslog=true"
       - "--accesslog.filepath=/var/log/traefik/access.log"
       - "--ping=true"
+    environment:
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:-}
     ports:
       - "80:80"
       - "443:443"

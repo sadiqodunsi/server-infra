@@ -160,6 +160,10 @@ section ".env sanity checks"
 check_required_env "DOMAIN"
 check_required_env "ACME_EMAIL"
 check_required_env "ADMIN_IP_ALLOWLIST"
+acme_resolver="$(get_env_value "ACME_CERT_RESOLVER" || true)"
+if [ "${acme_resolver:-le}" = "lecf" ]; then
+  check_required_env "CF_DNS_API_TOKEN"
+fi
 check_required_env "POSTGRES_USER"
 check_required_env "POSTGRES_PASSWORD"
 check_required_env "POSTGRES_DB"

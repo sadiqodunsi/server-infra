@@ -131,6 +131,7 @@ Never commit this file. Per host:
 | ------- | ------- | ---------- |
 | `COMPOSE_FILE` | `docker-compose.yml:docker-compose.staging.yml:docker-compose.admin.yml` | `docker-compose.yml:docker-compose.admin.yml` |
 | `DOMAIN`, `INFRA_HOST_SUFFIX`, `ACME_EMAIL`, `ADMIN_IP_ALLOWLIST` | Yes | Yes |
+| `ACME_CERT_RESOLVER=lecf`, `CF_DNS_API_TOKEN` | Optional (Cloudflare DNS-01) | Optional (Cloudflare DNS-01) |
 | `POSTGRES_IMAGE` | Yes (GHCR PostGIS + pgvector) | No (official `postgres:19`) |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Yes | Yes |
 | `PGADMIN_EMAIL`, `PGADMIN_PASSWORD` | Yes (before starting pgAdmin) | Yes (before starting pgAdmin) |
@@ -145,6 +146,13 @@ See `.env.example` for the full list.
 - Inbound: `22` (restricted), `80`, `443`
 - A records to the host IP: `traefik<suffix>.<domain>`, `uptime<suffix>.<domain>`
 - Add `pgadmin<suffix>.<domain>` only if you publish pgAdmin (admin profile)
+
+**TLS / Let’s Encrypt:** default is TLS-ALPN (`ACME_CERT_RESOLVER` unset or `le`) — no Cloudflare needed. If hostnames are Cloudflare-proxied (orange cloud), set `ACME_CERT_RESOLVER=lecf` and `CF_DNS_API_TOKEN` for DNS-01. Then recreate Traefik:
+
+```bash
+docker compose up -d --force-recreate traefik
+docker compose logs -f traefik | grep -iE 'acme|certificate|error|cloudflare'
+```
 
 ### 4. Backups (production and staging)
 
@@ -175,7 +183,7 @@ Checklist after bootstrap on each EC2 host (see [Bootstrap checklist](#bootstrap
 1. Docker Engine + Compose plugin; deploy user in the `docker` group
 2. `/opt/platform/server-infra` (or your path) owned by the deploy user
 3. `scripts/setup.sh` + `scripts/generate-auth.sh`; strong secrets in `.env`, `redis/.users.acl`, `traefik/auth/.htpasswd`
-4. `COMPOSE_FILE` in `.env` per environment (see `.env.example`)
+4. `COMPOSE_FILE` in `.env`; optional `ACME_CERT_RESOLVER=lecf` + `CF_DNS_API_TOKEN` if using Cloudflare DNS-01
 5. **Staging and local:** `POSTGRES_IMAGE` pointing at the GHCR image tag (or digest)
 6. DNS A records for admin subdomains; security group: `22` (restricted), `80`, `443`
 7. systemd backup timer (`server-infra-pg-backup.*`) on production and staging
