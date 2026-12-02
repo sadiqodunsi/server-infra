@@ -49,6 +49,9 @@ services:
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
       - "--providers.docker.network=traefik-network"
+      # File provider: middlewares (admin-auth) always available; avoids Docker label races
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
       # --- Entry Points ---
       # web=HTTP (80), websecure=HTTPS (443)
       - "--entrypoints.web.address=:80"
@@ -98,6 +101,7 @@ services:
       - traefik-letsencrypt:/letsencrypt
       - traefik-logs:/var/log/traefik
       - ./traefik/auth:/etc/traefik/auth:ro
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
     networks:
       - traefik-network
     healthcheck:
@@ -109,17 +113,12 @@ services:
     labels:
       # Expose this container to Traefik
       - "traefik.enable=true"
-      # BasicAuth middleware - protects admin tools (pgAdmin, RedisInsight, Portainer, Uptime Kuma)
-      - "traefik.http.middlewares.admin-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
-      # IP allowlist middleware - restricts admin tools to trusted public IPs/CIDRs
-      # Disabled: rotating home IPs; re-enable with real client CIDRs (not Cloudflare ranges).
-      # - "traefik.http.middlewares.admin-ipallowlist.ipallowlist.sourcerange=${ADMIN_IP_ALLOWLIST}"
+      # admin-auth middleware lives in traefik/dynamic/middlewares.yml (file provider)
       # HTTPS router - dashboard at https://traefik.<DOMAIN>
       - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
       - "traefik.http.routers.traefik-dashboard.service=api@internal"
-      # - "traefik.http.routers.traefik-dashboard.middlewares=admin-ipallowlist,admin-auth"
-      - "traefik.http.routers.traefik-dashboard.middlewares=admin-auth"
+      - "traefik.http.routers.traefik-dashboard.middlewares=admin-auth@file"
       - "traefik.http.routers.traefik-dashboard.priority=100"
 
   # ---------------------------------------------------------------------------
@@ -264,8 +263,7 @@ services:
       - "traefik.http.routers.uptime-kuma.rule=Host(`uptime${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.uptime-kuma.entrypoints=websecure"
       - "traefik.http.routers.uptime-kuma.service=uptime-kuma"
-      # - "traefik.http.routers.uptime-kuma.middlewares=admin-ipallowlist,admin-auth"
-      - "traefik.http.routers.uptime-kuma.middlewares=admin-auth"
+      - "traefik.http.routers.uptime-kuma.middlewares=admin-auth@file"
       # Uptime Kuma listens on 3001 inside container
       - "traefik.http.services.uptime-kuma.loadbalancer.server.port=3001"
 
