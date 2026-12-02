@@ -44,6 +44,9 @@ services:
     networks:
       - traefik-network
       - backend-network
+    depends_on:
+      uptime-kuma:
+        condition: service_started
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.pgadmin.rule=Host(`pgadmin${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
@@ -73,6 +76,8 @@ services:
         condition: service_started
       redis-cache:
         condition: service_started
+      uptime-kuma:
+        condition: service_started
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.redisinsight.rule=Host(`redis${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
@@ -97,6 +102,9 @@ services:
       - portainer-data:/data
     networks:
       - traefik-network
+    depends_on:
+      uptime-kuma:
+        condition: service_started
     labels:
       - "traefik.enable=${PORTAINER_EXPOSE:-false}"
       - "traefik.http.routers.portainer.rule=Host(`docker${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"

@@ -109,8 +109,7 @@ services:
     labels:
       # Expose this container to Traefik
       - "traefik.enable=true"
-      # Define admin-auth here AND on uptime-kuma so it survives either container recreating.
-      - "traefik.http.middlewares.admin-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
+      # admin-auth is declared once on uptime-kuma (duplicate Docker middleware names are dropped).
       # HTTPS router - dashboard at https://traefik.<DOMAIN>
       - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
       - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
@@ -256,7 +255,8 @@ services:
     labels:
       # Expose to Traefik
       - "traefik.enable=true"
-      # Same BasicAuth middleware as Traefik labels — keeps admin-auth alive if Traefik restarts.
+      # Single shared BasicAuth middleware for all admin routers (docker provider).
+      # Path is read by the Traefik process (auth mount is on the traefik service).
       - "traefik.http.middlewares.admin-auth.basicauth.usersfile=/etc/traefik/auth/.htpasswd"
       # HTTPS router - Uptime Kuma at https://uptime<INFRA_HOST_SUFFIX>.<DOMAIN>
       - "traefik.http.routers.uptime-kuma.rule=Host(`uptime${INFRA_HOST_SUFFIX:-}.${DOMAIN:-example.com}`)"
