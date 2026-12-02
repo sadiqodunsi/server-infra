@@ -89,7 +89,7 @@ jobs:
         run: |
           test -n "$SSH_HOST" || (echo "Missing SSH_HOST secret" && exit 1)
           test -n "$SSH_USER" || (echo "Missing SSH_USER secret" && exit 1)
-          ssh "$SSH_USER@$SSH_HOST" "mkdir -p $DEPLOY_PATH/postgres/initdb $DEPLOY_PATH/traefik/auth $DEPLOY_PATH/traefik/dynamic $DEPLOY_PATH/redis $DEPLOY_PATH/scripts"
+          ssh "$SSH_USER@$SSH_HOST" "mkdir -p $DEPLOY_PATH/postgres/initdb $DEPLOY_PATH/traefik/auth $DEPLOY_PATH/redis $DEPLOY_PATH/scripts"
           rsync -avz \
             --exclude '.env' \
             --exclude 'traefik/auth/.htpasswd' \

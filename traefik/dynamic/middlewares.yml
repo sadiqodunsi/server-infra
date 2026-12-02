@@ -1,7 +1,0 @@
-# Static Traefik middlewares (file provider).
-# Loaded at startup so routers never race Docker labels for admin-auth.
-http:
-  middlewares:
-    admin-auth:
-      basicAuth:
-        usersFile: /etc/traefik/auth/.htpasswd

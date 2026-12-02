@@ -848,11 +848,8 @@ server-infra/
 ├── redis/
 │   ├── .users.acl.example
 │   └── README.md
-├── traefik/
-│   ├── auth/
-│   │   └── .htpasswd.example
-│   └── dynamic/
-│       └── middlewares.yml
+├── traefik/auth/
+│   └── .htpasswd.example
 ├── scripts/
 │   ├── setup.ps1 / setup.sh
 │   ├── generate-auth.ps1 / generate-auth.sh
