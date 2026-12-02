@@ -150,6 +150,7 @@ require_file "docker-compose.staging.yml"
 require_file ".env" ".env missing (run ./scripts/setup.sh first)"
 require_file "redis/.users.acl"
 require_file "traefik/auth/.htpasswd"
+require_file "traefik/dynamic/middlewares.yml"
 
 check_file_permissions ".env" "600"
 check_file_permissions "redis/.users.acl" "600"

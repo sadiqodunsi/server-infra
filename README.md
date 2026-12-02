@@ -721,6 +721,25 @@ docker compose logs --tail=200 postgres
 docker compose ps
 ```
 
+### Traefik logs: `middleware "admin-auth@docker" does not exist`
+
+Shared BasicAuth lives in the **file** provider (`traefik/dynamic/middlewares.yml`), not Docker labels. Docker routers must reference it as `admin-auth@file`. Without `@file`, Traefik looks in the Docker namespace and logs `admin-auth@docker does not exist` ([provider namespaces](https://doc.traefik.io/traefik/reference/install-configuration/providers/overview/#provider-namespace)).
+
+After deploy, prove labels and the file mount landed:
+
+```bash
+git -C "$DEPLOY_PATH" log -1 --oneline   # or check sync timestamp
+docker inspect traefik --format '{{index .Config.Labels "traefik.http.routers.traefik-dashboard.middlewares"}}'
+# expect: admin-auth@file
+docker compose exec traefik cat /etc/traefik/dynamic/middlewares.yml
+docker compose up -d --force-recreate traefik
+# admin profile services also need recreate so their labels update:
+docker compose --profile admin up -d --force-recreate pgadmin redisinsight portainer uptime-kuma
+docker compose logs --tail=50 traefik | grep -E 'middleware|admin-auth|file'
+```
+
+If inspect still shows a bare `admin-auth` (no `@file`), the host is not on this compose revision.
+
 ### Traefik logs: `permission denied` on `.htpasswd` (admin routes return 404)
 
 Traefik runs non-root inside the container. A bind-mounted `traefik/auth/.htpasswd` with mode `600` is only readable by the host owner, so the `admin-auth` middleware fails and all protected routes (uptime, traefik dashboard, etc.) return 404.
@@ -848,8 +867,11 @@ server-infra/
 ├── redis/
 │   ├── .users.acl.example
 │   └── README.md
-├── traefik/auth/
-│   └── .htpasswd.example
+├── traefik/
+│   ├── auth/
+│   │   └── .htpasswd.example
+│   └── dynamic/
+│       └── middlewares.yml   # shared BasicAuth (file provider → admin-auth@file)
 ├── scripts/
 │   ├── setup.ps1 / setup.sh
 │   ├── generate-auth.ps1 / generate-auth.sh

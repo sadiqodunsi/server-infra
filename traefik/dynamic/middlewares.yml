@@ -1,0 +1,8 @@
+# Dynamic config (file provider). Traefik docs: shared middlewares belong here.
+# Docker routers must reference these as <name>@file — without @file Traefik
+# looks in the docker provider and logs: middleware "<name>@docker" does not exist.
+http:
+  middlewares:
+    admin-auth:
+      basicAuth:
+        usersFile: /etc/traefik/auth/.htpasswd
